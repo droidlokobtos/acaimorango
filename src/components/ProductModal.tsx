@@ -51,11 +51,12 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
   useEffect(() => {
     if (!product) return;
+    const stockCap = product.trackStock ? Math.max(0, Math.floor(product.stockQuantity)) : 30;
     if (editingCartItem) {
       setSelectedSize(editingCartItem.selectedSize);
       setSelectedFreeIds(editingCartItem.selectedFreeToppings.map((t) => t.id));
       setSelectedPremiumIds(editingCartItem.selectedPremiumToppings.map((t) => t.id));
-      setQuantity(editingCartItem.quantity);
+      setQuantity(Math.max(1, Math.min(editingCartItem.quantity, Math.max(1, stockCap))));
       setNotes(editingCartItem.notes);
     } else {
       setSelectedSize(sizes[0]);
@@ -108,6 +109,10 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   const totalPrice = Number((unitPrice * quantity).toFixed(2));
   const freeRemaining = Math.max(0, product.freeToppingsLimit - selectedFreeIds.length);
   const effectiveBase = getEffectiveBasePrice(product);
+  const isStockTracked = Boolean(product.trackStock);
+  const availableStock = isStockTracked ? Math.max(0, Math.floor(product.stockQuantity)) : 30;
+  const isOutOfStock = isStockTracked && availableStock <= 0;
+  const maxSelectableQuantity = isStockTracked ? Math.max(1, Math.min(30, availableStock)) : 30;
 
   const toggleFreeTopping = (id: string) => {
     setSelectedFreeIds((prev) =>
@@ -122,6 +127,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   };
 
   const handleConfirm = () => {
+    if (isOutOfStock) return;
     const newItem: CartItem = {
       cartItemId:
         editingCartItem?.cartItemId ??
@@ -178,6 +184,22 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
         {/* Scrollable Customization Body */}
         <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
+          {isStockTracked && (
+            <div
+              className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold border ${
+                isOutOfStock
+                  ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                  : availableStock <= 5
+                    ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                    : 'bg-[#FAF6FC] border-[#EFE6F2] text-[#4A0E78]'
+              }`}
+            >
+              {isOutOfStock
+                ? 'Este produto está esgotado no momento.'
+                : `Estoque disponível: ${availableStock} unidade(s).`}
+            </div>
+          )}
+
           {/* Sizes */}
           <section>
             <div className="flex items-center justify-between mb-3">
@@ -383,9 +405,10 @@ export const ProductModal: React.FC<ProductModalProps> = ({
           <div className="flex items-center gap-2 border border-[#E4D5EC] rounded-xl p-1">
             <button
               type="button"
+              disabled={isOutOfStock || quantity <= 1}
               onClick={() => setQuantity((q) => Math.max(1, q - 1))}
               aria-label="Diminuir quantidade"
-              className="w-9 h-9 rounded-lg flex items-center justify-center text-[#4A0E78] hover:bg-[#FAF6FC]"
+              className="w-9 h-9 rounded-lg flex items-center justify-center text-[#4A0E78] hover:bg-[#FAF6FC] disabled:opacity-40"
             >
               <Minus className="w-4 h-4" />
             </button>
@@ -394,9 +417,10 @@ export const ProductModal: React.FC<ProductModalProps> = ({
             </span>
             <button
               type="button"
-              onClick={() => setQuantity((q) => Math.min(30, q + 1))}
+              disabled={isOutOfStock || quantity >= maxSelectableQuantity}
+              onClick={() => setQuantity((q) => Math.min(maxSelectableQuantity, q + 1))}
               aria-label="Aumentar quantidade"
-              className="w-9 h-9 rounded-lg flex items-center justify-center text-[#4A0E78] hover:bg-[#FAF6FC]"
+              className="w-9 h-9 rounded-lg flex items-center justify-center text-[#4A0E78] hover:bg-[#FAF6FC] disabled:opacity-40"
             >
               <Plus className="w-4 h-4" />
             </button>
@@ -404,11 +428,18 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
           <button
             type="button"
+            disabled={isOutOfStock}
             onClick={handleConfirm}
-            style={{ backgroundColor: primaryColor }}
-            className="flex-1 h-12 px-5 rounded-xl hover:opacity-95 text-white text-sm font-bold flex items-center justify-between gap-3 active:scale-[0.99] transition-all"
+            style={{ backgroundColor: isOutOfStock ? '#9E8CAB' : primaryColor }}
+            className="flex-1 h-12 px-5 rounded-xl hover:opacity-95 text-white text-sm font-bold flex items-center justify-between gap-3 active:scale-[0.99] transition-all disabled:cursor-not-allowed"
           >
-            <span>{editingCartItem ? 'Atualizar item' : 'Adicionar ao carrinho'}</span>
+            <span>
+              {isOutOfStock
+                ? 'Produto esgotado'
+                : editingCartItem
+                  ? 'Atualizar item'
+                  : 'Adicionar ao carrinho'}
+            </span>
             <span className="tabular-nums font-bold">{formatCurrency(totalPrice)}</span>
           </button>
         </div>

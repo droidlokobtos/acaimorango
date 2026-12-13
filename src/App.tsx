@@ -87,6 +87,35 @@ export default function App() {
     document.title = `${catalog.settings.storeName} — Web App Delivery (RS)`;
   }, [catalog.settings.storeName]);
 
+  const refreshAdminAccess = useCallback(async () => {
+    const current = auth.currentUser;
+    if (!current) {
+      setIsAdmin(false);
+      setAdminRole(null);
+      return;
+    }
+    try {
+      await current.reload();
+      await current.getIdToken(true);
+    } catch {
+      // Continue with current user state
+    }
+    const freshUser = auth.currentUser;
+    if (!freshUser) {
+      setIsAdmin(false);
+      setAdminRole(null);
+      return;
+    }
+    setUser(freshUser);
+    const accessInfo = await fetchAdminAccessInfo(
+      freshUser.uid,
+      freshUser.email,
+      freshUser.emailVerified,
+    );
+    setIsAdmin(accessInfo.isAdmin);
+    setAdminRole(accessInfo.role);
+  }, []);
+
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       setUser(firebaseUser);
@@ -192,6 +221,7 @@ export default function App() {
               adminRole={adminRole}
               catalog={catalog}
               onRefreshCatalog={refreshCatalog}
+              onRefreshAccess={refreshAdminAccess}
               onBackToStore={() => setActiveTab('home')}
             />
           ) : activeTab === 'account' ? (
@@ -276,6 +306,7 @@ export default function App() {
           isOpen={cartOpen}
           onClose={() => setCartOpen(false)}
           items={cart}
+          products={catalog.products}
           settings={catalog.settings}
           deliveryZones={catalog.deliveryZones}
           promotions={catalog.promotions}
@@ -285,6 +316,7 @@ export default function App() {
           onRemoveItem={handleRemoveCartItem}
           onEditItem={handleEditCartItem}
           onClearCart={() => setCart([])}
+          onOrderCreated={refreshCatalog}
           currentUserUid={user?.uid ?? null}
           savedProfile={savedProfile}
           onGoToAdminSettings={() => setActiveTab('admin')}

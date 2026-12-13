@@ -120,4 +120,20 @@ export const dirtyDozenPayloads = [
     auth: { uid: 'customer_1', email: 'customer@example.com', email_verified: true },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    name: 'Customer Stock Increase Tampering',
+    operation: 'update',
+    path: '/products/prod_1',
+    auth: { uid: 'customer_1', email: 'customer@example.com', email_verified: true },
+    payload: { stockQuantity: 999 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'Customer Price Change During Stock Update',
+    operation: 'update',
+    path: '/products/prod_1',
+    auth: { uid: 'customer_1', email: 'customer@example.com', email_verified: true },
+    payload: { stockQuantity: 4, basePrice: 0 },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

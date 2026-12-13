@@ -7,6 +7,7 @@ import {
   Lock,
   LogOut,
   MapPin,
+  Minus,
   Package,
   Palette,
   Percent,
@@ -27,7 +28,13 @@ import {
   DEFAULT_RS_CITIES,
   DEFAULT_SIZES,
 } from '../data/defaultCatalog.ts';
-import { logOut, signInWithEmail, signInWithGoogle } from '../lib/firebase.ts';
+import {
+  logOut,
+  resetPasswordByEmail,
+  sendVerificationEmail,
+  signInWithEmail,
+  signInWithGoogle,
+} from '../lib/firebase.ts';
 import {
   deleteCategory,
   deleteDeliveryZone,
@@ -76,6 +83,7 @@ interface AdminPanelProps {
   adminRole?: AdminRole;
   catalog: CatalogSnapshotData;
   onRefreshCatalog: () => Promise<void>;
+  onRefreshAccess?: () => Promise<void>;
   onBackToStore: () => void;
 }
 
@@ -97,12 +105,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   adminRole,
   catalog,
   onRefreshCatalog,
+  onRefreshAccess,
   onBackToStore,
 }) => {
   const [section, setSection] = useState<AdminSection>('gestor');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [authError, setAuthError] = useState('');
+  const [authInfo, setAuthInfo] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
   const [liveOrders, setLiveOrders] = useState<OrderRecord[]>([]);
@@ -193,6 +203,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleEmailLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    setAuthInfo('');
     setAuthLoading(true);
     try {
       await signInWithEmail(emailInput.trim(), passwordInput);
@@ -200,10 +211,52 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/operation-not-allowed') {
         setAuthError(
-          'O login por e-mail e senha ainda não foi ativado no Firebase Console (Authentication > Sign-in method). Use o botão Entrar com Google abaixo ou ative o provedor no console.',
+          'O login por E-mail/senha ainda não foi ativado no Firebase Console (Authentication > Sign-in method > E-mail/senha). Ative-o no console e cadastre o usuário em Authentication > Users.',
+        );
+      } else if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/user-not-found' ||
+        code === 'auth/wrong-password'
+      ) {
+        setAuthError(
+          'E-mail ou senha inválidos, ou esta conta ainda não possui senha cadastrada no Firebase Console (Authentication > Users).',
+        );
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `O domínio "${window.location.hostname}" ainda não está autorizado em Authentication > Settings > Authorized domains no Firebase Console.`,
+        );
+      } else if (code === 'auth/too-many-requests') {
+        setAuthError('Muitas tentativas seguidas. Aguarde alguns minutos e tente novamente.');
+      } else {
+        setAuthError('Não foi possível entrar com e-mail e senha.');
+      }
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    const targetEmail = emailInput.trim();
+    setAuthError('');
+    setAuthInfo('');
+    if (!targetEmail || !targetEmail.includes('@')) {
+      setAuthError('Digite seu e-mail no campo acima para receber o link de definição/redefinição de senha.');
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      await resetPasswordByEmail(targetEmail);
+      setAuthInfo(
+        `Se o provedor E-mail/senha estiver ativo no Firebase, um link para definir ou redefinir a senha foi enviado para ${targetEmail}.`,
+      );
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          'Ative o provedor "E-mail/senha" no Firebase Console (Authentication > Sign-in method) primeiro.',
         );
       } else {
-        setAuthError('E-mail ou senha inválidos, ou conta sem permissão de administrador.');
+        setAuthError('Não foi possível enviar o e-mail de redefinição de senha.');
       }
     } finally {
       setAuthLoading(false);
@@ -212,11 +265,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleGoogleLogin = async () => {
     setAuthError('');
+    setAuthInfo('');
     setAuthLoading(true);
     try {
       await signInWithGoogle();
-    } catch {
-      setAuthError('Não foi possível concluir o login com Google.');
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `O domínio "${window.location.hostname}" não está autorizado no Firebase Authentication. Adicione "${window.location.hostname}" em Authentication > Settings > Authorized domains no Firebase Console.`,
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'O navegador bloqueou a janela do Google. Permita pop-ups para este site ou entre com e-mail e senha.',
+        );
+      } else {
+        setAuthError('Não foi possível concluir o login com Google.');
+      }
     } finally {
       setAuthLoading(false);
     }
@@ -311,28 +376,72 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
 
           {user && !isAdmin && (
-            <div className="p-4 rounded-2xl bg-[#FFF1F2] border border-[#FECDD3] space-y-2">
+            <div className="p-4 rounded-2xl bg-[#FFF1F2] border border-[#FECDD3] space-y-2.5">
               <p className="text-xs font-bold text-[#BE123C]">
-                Acesso negado para {user.email}
+                {!user.emailVerified
+                  ? `Verificação pendente para ${user.email}`
+                  : `Acesso negado para ${user.email}`}
               </p>
               <p className="text-xs text-[#881337]">
                 {!user.emailVerified
-                  ? 'Seu e-mail precisa estar verificado para acessar como gerente ou administrador. Entre com Google para acesso imediato.'
+                  ? 'Seu e-mail precisa estar verificado para liberar o acesso administrativo. Envie o link de verificação abaixo e confirme na sua caixa de entrada.'
                   : 'Esta conta não está cadastrada como proprietária ou gerente ativa da loja.'}
               </p>
-              <button
-                type="button"
-                onClick={() => void logOut()}
-                className="text-xs font-bold text-[#4A0E78] underline"
-              >
-                Sair desta conta
-              </button>
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                {!user.emailVerified && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={authLoading}
+                      onClick={async () => {
+                        setAuthError('');
+                        setAuthInfo('');
+                        setAuthLoading(true);
+                        try {
+                          await sendVerificationEmail(user);
+                          setAuthInfo(`E-mail de verificação enviado para ${user.email}. Confirme o link e clique em "Já verifiquei".`);
+                        } catch {
+                          setAuthError('Não foi possível enviar o e-mail de verificação agora.');
+                        } finally {
+                          setAuthLoading(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#4A0E78] text-white text-xs font-bold"
+                    >
+                      Enviar verificação
+                    </button>
+                    {onRefreshAccess && (
+                      <button
+                        type="button"
+                        disabled={authLoading}
+                        onClick={() => void onRefreshAccess()}
+                        className="px-3 py-1.5 rounded-lg border border-[#4A0E78] text-[#4A0E78] text-xs font-bold bg-white"
+                      >
+                        Já verifiquei
+                      </button>
+                    )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void logOut()}
+                  className="text-xs font-bold text-[#4A0E78] underline"
+                >
+                  Sair desta conta
+                </button>
+              </div>
             </div>
           )}
 
           {authError && (
             <div className="p-3.5 rounded-xl bg-[#FFF1F2] border border-[#FECDD3] text-xs font-medium text-[#BE123C]">
               {authError}
+            </div>
+          )}
+
+          {authInfo && (
+            <div className="p-3.5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-xs font-medium text-[#065F46]">
+              {authInfo}
             </div>
           )}
 
@@ -351,9 +460,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#4A3856] mb-1">
-                Senha
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-[#4A3856]">
+                  Senha
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void handlePasswordReset()}
+                  className="text-[11px] font-semibold text-[#4A0E78] hover:underline"
+                >
+                  Definir / redefinir senha por e-mail
+                </button>
+              </div>
               <input
                 type="password"
                 required
@@ -817,6 +935,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   allowCustomization: true,
                   freeToppingsLimit: 3,
                   sizes: DEFAULT_SIZES,
+                  trackStock: false,
+                  stockQuantity: 0,
                   sortOrder: catalog.products.length + 1,
                 });
               }}
@@ -831,6 +951,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             {catalog.products.map((prod) => {
               const catName =
                 catalog.categories.find((c) => c.id === prod.categoryId)?.name || 'Categoria';
+              const isOutOfStock = prod.trackStock && prod.stockQuantity <= 0;
               return (
                 <div
                   key={prod.id}
@@ -859,6 +980,58 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </span>
                         )}
                       </p>
+                      <div className="mt-1.5 flex items-center justify-between gap-2">
+                        {prod.trackStock ? (
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`text-[11px] font-bold px-2 py-0.5 rounded-md tabular-nums ${
+                                isOutOfStock
+                                  ? 'bg-[#FEF2F2] text-[#B91C1C]'
+                                  : prod.stockQuantity <= 5
+                                    ? 'bg-[#FFFBEB] text-[#B45309]'
+                                    : 'bg-[#ECFDF5] text-[#065F46]'
+                              }`}
+                            >
+                              {isOutOfStock
+                                ? 'Esgotado (0 un.)'
+                                : `Estoque: ${prod.stockQuantity} un.`}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={prod.stockQuantity <= 0}
+                              onClick={async () => {
+                                await saveProduct(
+                                  { ...prod, stockQuantity: Math.max(0, prod.stockQuantity - 1) },
+                                  false,
+                                );
+                                await onRefreshCatalog();
+                              }}
+                              aria-label={`Diminuir estoque de ${prod.name}`}
+                              className="w-6 h-6 rounded-md border border-[#E4D5EC] flex items-center justify-center text-[#4A0E78] hover:bg-[#FAF6FC] disabled:opacity-40"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await saveProduct(
+                                  { ...prod, stockQuantity: prod.stockQuantity + 1 },
+                                  false,
+                                );
+                                await onRefreshCatalog();
+                              }}
+                              aria-label={`Aumentar estoque de ${prod.name}`}
+                              className="w-6 h-6 rounded-md border border-[#E4D5EC] flex items-center justify-center text-[#4A0E78] hover:bg-[#FAF6FC]"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-[#7A6589]">
+                            Estoque: Ilimitado
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -1837,6 +2010,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <span>Loja aberta para pedidos</span>
               </label>
             </div>
+
+            <div className="pt-2 border-t border-[#EFE6F2]">
+              <label className="flex items-start gap-2.5 text-xs font-semibold text-[#2E0B46] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settingsDraft.clearCancelledOrderValues}
+                  onChange={(e) =>
+                    setSettingsDraft({
+                      ...settingsDraft,
+                      clearCancelledOrderValues: e.target.checked,
+                    })
+                  }
+                  className="mt-0.5 accent-[#E11D48]"
+                />
+                <span>
+                  Apagar automaticamente os valores dos pedidos quando cancelados pela loja
+                  <span className="block font-normal text-[#5C4B68] mt-0.5">
+                    Quando marcado, pedidos recusados ou cancelados no Gestor de Pedidos têm subtotal, entrega, desconto e total zerados automaticamente para R$ 0,00.
+                  </span>
+                </span>
+              </label>
+            </div>
           </div>
 
           <button
@@ -2256,6 +2451,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
                   ))}
                 </div>
+              </div>
+
+              {/* Stock Control */}
+              <div className="p-4 rounded-2xl bg-[#FAF6FC] border border-[#EFE6F2] space-y-3">
+                <label className="flex items-center gap-2 text-xs font-bold text-[#2E0B46] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editingProduct.trackStock}
+                    onChange={(e) =>
+                      setEditingProduct({
+                        ...editingProduct,
+                        trackStock: e.target.checked,
+                      })
+                    }
+                    className="w-4 h-4 accent-[#4A0E78]"
+                  />
+                  <span>Controlar estoque deste produto</span>
+                </label>
+                {editingProduct.trackStock && (
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                    <div className="sm:w-48">
+                      <label className="block text-xs font-semibold text-[#5C4B68] mb-1">
+                        Quantidade em estoque *
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100000}
+                        required
+                        value={editingProduct.stockQuantity}
+                        onChange={(e) =>
+                          setEditingProduct({
+                            ...editingProduct,
+                            stockQuantity: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                          })
+                        }
+                        className="w-full h-10 px-3 rounded-xl border border-[#E4D5EC] bg-white text-sm tabular-nums"
+                      />
+                    </div>
+                    <p className="text-[11px] text-[#5C4B68] flex-1">
+                      O estoque diminui automaticamente a cada pedido realizado e retorna se o pedido for cancelado pela loja. Com 0 unidades, o produto fica marcado como Esgotado no cardápio.
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* Flags */}

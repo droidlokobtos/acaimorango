@@ -66,7 +66,7 @@ service cloud.firestore {
         'whatsappNumber', 'address', 'city', 'state', 'allowedCitiesRS',
         'openingHours', 'minOrderValue', 'estimatedDeliveryTime', 'welcomeMessage',
         'instagramUrl', 'facebookUrl', 'acceptedPaymentMethods', 'allowDelivery', 'allowPickup',
-        'isOpen', 'updatedAt'
+        'isOpen', 'clearCancelledOrderValues', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
         'storeName', 'storeTagline', 'logoUrl', 'heroBannerUrl', 'heroTitle', 'heroSubtitle',
@@ -76,7 +76,7 @@ service cloud.firestore {
         'whatsappNumber', 'address', 'city', 'state', 'allowedCitiesRS',
         'openingHours', 'minOrderValue', 'estimatedDeliveryTime', 'welcomeMessage',
         'instagramUrl', 'facebookUrl', 'acceptedPaymentMethods', 'allowDelivery', 'allowPickup',
-        'isOpen', 'updatedAt'
+        'isOpen', 'clearCancelledOrderValues', 'updatedAt'
       ]) &&
       data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 100 &&
       data.storeTagline is string && data.storeTagline.size() <= 160 &&
@@ -113,6 +113,7 @@ service cloud.firestore {
       data.allowDelivery is bool &&
       data.allowPickup is bool &&
       data.isOpen is bool &&
+      data.clearCancelledOrderValues is bool &&
       data.updatedAt is timestamp;
     }
 
@@ -137,12 +138,12 @@ service cloud.firestore {
       return data.keys().hasAll([
         'categoryId', 'name', 'description', 'imageUrl', 'basePrice', 'promoPrice', 'promoTag',
         'isBestSeller', 'isFeaturedCombo', 'isSuggestion', 'active', 'allowCustomization',
-        'freeToppingsLimit', 'sizes', 'sortOrder', 'createdAt', 'updatedAt'
+        'freeToppingsLimit', 'sizes', 'trackStock', 'stockQuantity', 'sortOrder', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
         'categoryId', 'name', 'description', 'imageUrl', 'basePrice', 'promoPrice', 'promoTag',
         'isBestSeller', 'isFeaturedCombo', 'isSuggestion', 'active', 'allowCustomization',
-        'freeToppingsLimit', 'sizes', 'sortOrder', 'createdAt', 'updatedAt'
+        'freeToppingsLimit', 'sizes', 'trackStock', 'stockQuantity', 'sortOrder', 'createdAt', 'updatedAt'
       ]) &&
       data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 128 &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
@@ -164,6 +165,8 @@ service cloud.firestore {
         data.sizes[0].label is string && data.sizes[0].label.size() <= 40 &&
         data.sizes[0].priceDelta is number && data.sizes[0].priceDelta >= 0 && data.sizes[0].priceDelta <= 10000
       )) &&
+      data.trackStock is bool &&
+      data.stockQuantity is number && data.stockQuantity >= 0 && data.stockQuantity <= 100000 &&
       data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
@@ -338,7 +341,25 @@ service cloud.firestore {
       allow get: if isValidId(productId);
       allow list: if true;
       allow create: if isAdmin() && isValidId(productId) && isValidProduct(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(productId) && isValidProduct(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow update: if isValidId(productId) &&
+        isValidProduct(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().active == true &&
+            'trackStock' in existing() &&
+            existing().trackStock == true &&
+            'stockQuantity' in existing() &&
+            existing().stockQuantity is number &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'updatedAt']) &&
+            incoming().stockQuantity is number &&
+            incoming().stockQuantity >= 0 &&
+            incoming().stockQuantity < existing().stockQuantity &&
+            (existing().stockQuantity - incoming().stockQuantity) <= 50
+          )
+        );
       allow delete: if isAdmin() && isValidId(productId);
     }
 

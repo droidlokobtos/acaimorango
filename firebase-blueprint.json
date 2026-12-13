@@ -38,6 +38,7 @@
         "allowDelivery": { "type": "boolean" },
         "allowPickup": { "type": "boolean" },
         "isOpen": { "type": "boolean" },
+        "clearCancelledOrderValues": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -74,6 +75,7 @@
         "allowDelivery",
         "allowPickup",
         "isOpen",
+        "clearCancelledOrderValues",
         "updatedAt"
       ]
     },
@@ -95,7 +97,7 @@
     },
     "Product": {
       "title": "Product",
-      "description": "Açaí menu item with editable sizes, promotions, and customization options.",
+      "description": "Açaí menu item with editable sizes, promotions, stock control, and customization options.",
       "type": "object",
       "properties": {
         "categoryId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -112,6 +114,8 @@
         "allowCustomization": { "type": "boolean" },
         "freeToppingsLimit": { "type": "number" },
         "sizes": { "type": "array" },
+        "trackStock": { "type": "boolean" },
+        "stockQuantity": { "type": "number" },
         "sortOrder": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -129,6 +133,8 @@
         "allowCustomization",
         "freeToppingsLimit",
         "sizes",
+        "trackStock",
+        "stockQuantity",
         "sortOrder",
         "createdAt",
         "updatedAt"

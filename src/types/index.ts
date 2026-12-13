@@ -40,6 +40,7 @@ export interface StoreSettings {
   allowDelivery: boolean;
   allowPickup: boolean;
   isOpen: boolean;
+  clearCancelledOrderValues: boolean;
 }
 
 export interface Category {
@@ -68,6 +69,8 @@ export interface Product {
   allowCustomization: boolean;
   freeToppingsLimit: number;
   sizes: ProductSize[];
+  trackStock: boolean;
+  stockQuantity: number;
   sortOrder: number;
 }
 

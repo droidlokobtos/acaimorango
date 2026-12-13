@@ -10,6 +10,7 @@ import {
   MessageCircle,
   Package,
   Printer,
+  RotateCcw,
   Search,
   Store,
   Truck,
@@ -132,6 +133,13 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
 
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelReason, setCancelReason] = useState('Produto indisponível no momento');
+  const [clearValuesOnCancel, setClearValuesOnCancel] = useState(
+    Boolean(settings.clearCancelledOrderValues),
+  );
+
+  useEffect(() => {
+    setClearValuesOnCancel(Boolean(settings.clearCancelledOrderValues));
+  }, [settings.clearCancelledOrderValues]);
 
   const prevPendingIdsRef = useRef<Set<string>>(new Set());
   const firstLoadRef = useRef(true);
@@ -196,10 +204,18 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
   const selectedOrder =
     orders.find((o) => o.id === selectedOrderId) || filteredOrders[0] || null;
 
-  const handleStatusChange = async (order: OrderRecord, nextStatus: OrderStatus, reason = '') => {
+  const handleStatusChange = async (
+    order: OrderRecord,
+    nextStatus: OrderStatus,
+    reason = '',
+    clearValues = false,
+  ) => {
     setUpdatingStatus(true);
     try {
-      await updateOrderStatus(order.id, nextStatus, reason);
+      await updateOrderStatus(order.id, nextStatus, reason, clearValues);
+      if (nextStatus === 'cancelled') {
+        await onRefreshCatalog();
+      }
     } finally {
       setUpdatingStatus(false);
     }
@@ -207,6 +223,14 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
 
   const handleToggleStoreOpen = async () => {
     await saveStoreSettings({ ...settings, isOpen: !settings.isOpen });
+    await onRefreshCatalog();
+  };
+
+  const handleToggleAutoClearCancelled = async () => {
+    await saveStoreSettings({
+      ...settings,
+      clearCancelledOrderValues: !settings.clearCancelledOrderValues,
+    });
     await onRefreshCatalog();
   };
 
@@ -262,6 +286,24 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
           >
             {soundEnabled ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
             <span>{soundEnabled ? 'Alerta sonoro ativo' : 'Alerta mudo'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleAutoClearCancelled}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors ${
+              settings.clearCancelledOrderValues
+                ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#BE123C]'
+                : 'bg-[#FAF6FC] border-[#E4D5EC] text-[#5C4B68]'
+            }`}
+            title="Quando ativo, pedidos cancelados pela loja têm seus valores zerados automaticamente"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>
+              {settings.clearCancelledOrderValues
+                ? 'Zerar valores ao cancelar: Ativo'
+                : 'Zerar valores ao cancelar: Desativado'}
+            </span>
           </button>
         </div>
 
@@ -481,11 +523,21 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
                 </div>
               )}
 
-              {selectedOrder.status === 'cancelled' && selectedOrder.cancelReason && (
-                <div className="px-5 py-3 bg-[#FEF2F2] border-b border-[#FECACA] text-xs font-semibold text-[#B91C1C]">
-                  Motivo do cancelamento: {selectedOrder.cancelReason}
-                </div>
-              )}
+              {selectedOrder.status === 'cancelled' &&
+                (selectedOrder.cancelReason || selectedOrder.total === 0) && (
+                  <div className="px-5 py-3 bg-[#FEF2F2] border-b border-[#FECACA] text-xs font-semibold text-[#B91C1C] flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {selectedOrder.cancelReason
+                        ? `Motivo do cancelamento: ${selectedOrder.cancelReason}`
+                        : 'Pedido cancelado pela loja.'}
+                    </span>
+                    {selectedOrder.total === 0 && (
+                      <span className="text-[11px] font-bold text-[#881337]">
+                        Valores zerados automaticamente
+                      </span>
+                    )}
+                  </div>
+                )}
 
               {/* Ticket Body */}
               <div className="p-5 space-y-5">
@@ -612,7 +664,10 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
                     <button
                       type="button"
                       disabled={updatingStatus}
-                      onClick={() => setShowCancelModal(true)}
+                      onClick={() => {
+                        setClearValuesOnCancel(Boolean(settings.clearCancelledOrderValues));
+                        setShowCancelModal(true);
+                      }}
                       className="inline-flex items-center gap-1.5 px-4 h-11 rounded-xl border border-[#FECACA] bg-white text-[#B91C1C] text-xs sm:text-sm font-bold hover:bg-[#FEF2F2]"
                     >
                       <XCircle className="w-4 h-4" />
@@ -635,7 +690,10 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
                     <button
                       type="button"
                       disabled={updatingStatus}
-                      onClick={() => setShowCancelModal(true)}
+                      onClick={() => {
+                        setClearValuesOnCancel(Boolean(settings.clearCancelledOrderValues));
+                        setShowCancelModal(true);
+                      }}
                       className="px-4 h-11 rounded-xl border border-[#FECACA] bg-white text-[#B91C1C] text-xs font-bold"
                     >
                       Cancelar
@@ -747,6 +805,22 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
               </option>
               <option value="Solicitado pelo cliente">Solicitado pelo cliente</option>
             </select>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-2xl bg-[#FAF6FC] border border-[#EFE6F2] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={clearValuesOnCancel}
+                onChange={(e) => setClearValuesOnCancel(e.target.checked)}
+                className="w-4 h-4 mt-0.5 accent-[#E11D48]"
+              />
+              <span className="text-xs text-[#2E0B46] leading-relaxed">
+                <strong>Apagar automaticamente os valores deste pedido ao cancelar</strong>
+                <span className="block text-[11px] text-[#5C4B68]">
+                  Zera subtotal, taxa de entrega, desconto e total para R$ 0,00. O estoque dos itens rastreados é devolvido automaticamente.
+                </span>
+              </span>
+            </label>
+
             <div className="flex justify-end gap-3 pt-2">
               <button
                 type="button"
@@ -757,11 +831,17 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
               </button>
               <button
                 type="button"
+                disabled={updatingStatus}
                 onClick={async () => {
-                  await handleStatusChange(selectedOrder, 'cancelled', cancelReason);
+                  await handleStatusChange(
+                    selectedOrder,
+                    'cancelled',
+                    cancelReason,
+                    clearValuesOnCancel,
+                  );
                   setShowCancelModal(false);
                 }}
-                className="px-5 h-10 rounded-xl bg-[#B91C1C] text-white text-xs font-bold"
+                className="px-5 h-10 rounded-xl bg-[#B91C1C] text-white text-xs font-bold disabled:opacity-50"
               >
                 Confirmar Cancelamento
               </button>

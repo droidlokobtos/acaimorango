@@ -8,9 +8,9 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
-  updateDoc,
   where,
   writeBatch,
   type Unsubscribe,
@@ -60,6 +60,7 @@ function mergeSettingsWithDefaults(raw: Partial<StoreSettings> | undefined): Sto
       Array.isArray(raw.acceptedPaymentMethods) && raw.acceptedPaymentMethods.length > 0
         ? raw.acceptedPaymentMethods
         : DEFAULT_STORE_SETTINGS.acceptedPaymentMethods,
+    clearCancelledOrderValues: Boolean(raw.clearCancelledOrderValues ?? false),
   };
 }
 
@@ -88,7 +89,15 @@ export async function fetchStorefrontData(): Promise<CatalogSnapshotData> {
         : DEFAULT_CATEGORIES;
 
     const products: Product[] = !prodsSnap.empty
-      ? prodsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) }))
+      ? prodsSnap.docs.map((d) => {
+          const data = d.data() as Partial<Omit<Product, 'id'>>;
+          return {
+            id: d.id,
+            ...(data as Omit<Product, 'id'>),
+            trackStock: Boolean(data.trackStock ?? false),
+            stockQuantity: Math.max(0, Math.floor(Number(data.stockQuantity) || 0)),
+          };
+        })
       : isSeeded
         ? []
         : DEFAULT_PRODUCTS;
@@ -169,6 +178,7 @@ function serializeStoreSettings(settings: StoreSettings) {
     allowDelivery: Boolean(settings.allowDelivery),
     allowPickup: Boolean(settings.allowPickup),
     isOpen: Boolean(settings.isOpen),
+    clearCancelledOrderValues: Boolean(settings.clearCancelledOrderValues),
     updatedAt: serverTimestamp(),
   };
 }
@@ -209,6 +219,8 @@ export async function seedCatalogToFirestore(
       allowCustomization: Boolean(prod.allowCustomization),
       freeToppingsLimit: Number(prod.freeToppingsLimit) || 0,
       sizes: prod.sizes.slice(0, 10),
+      trackStock: Boolean(prod.trackStock),
+      stockQuantity: Math.max(0, Math.min(100000, Math.floor(Number(prod.stockQuantity) || 0))),
       sortOrder: Number(prod.sortOrder) || 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -336,6 +348,8 @@ export async function saveProduct(prod: Product, isNew: boolean): Promise<void> 
         label: s.label.trim().slice(0, 40),
         priceDelta: Math.max(0, Number(s.priceDelta) || 0),
       })),
+      trackStock: Boolean(prod.trackStock),
+      stockQuantity: Math.max(0, Math.min(100000, Math.floor(Number(prod.stockQuantity) || 0))),
       sortOrder: Number(prod.sortOrder) || 0,
       createdAt,
       updatedAt: serverTimestamp(),
@@ -464,37 +478,86 @@ export async function createOrder(
 ): Promise<string> {
   const orderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const path = `orders/${orderId}`;
-  try {
-    await setDoc(doc(db, 'orders', orderId), {
-      orderCode: order.orderCode.slice(0, 20),
-      customerUid: order.customerUid,
-      customerName: order.customerName.trim().slice(0, 120),
-      customerPhone: order.customerPhone.trim().slice(0, 30),
-      deliveryType: order.deliveryType,
-      cep: order.cep.trim().slice(0, 20),
-      street: order.street.trim().slice(0, 160),
-      number: order.number.trim().slice(0, 30),
-      neighborhood: order.neighborhood.trim().slice(0, 120),
-      city: order.city.trim().slice(0, 100) || 'Rio Grande do Sul',
-      state: 'RS',
-      complement: order.complement.trim().slice(0, 120),
-      reference: order.reference.trim().slice(0, 160),
-      paymentMethod: order.paymentMethod,
-      needsChange: Boolean(order.needsChange),
-      changeFor: Math.max(0, Number(order.changeFor) || 0),
-      items: order.items.slice(0, 30),
-      subtotal: Math.max(0, Number(order.subtotal) || 0),
-      deliveryFee: Math.max(0, Number(order.deliveryFee) || 0),
-      discount: Math.max(0, Number(order.discount) || 0),
-      total: Math.max(0, Number(order.total) || 0),
-      promoCode: order.promoCode.trim().slice(0, 40),
-      status: 'pending',
-      cancelReason: '',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+
+  const qtyByProduct = new Map<string, { name: string; qty: number }>();
+  for (const item of order.items) {
+    if (!item.productId) continue;
+    const prev = qtyByProduct.get(item.productId);
+    qtyByProduct.set(item.productId, {
+      name: item.productName,
+      qty: (prev?.qty ?? 0) + Math.max(1, Math.floor(Number(item.quantity) || 1)),
     });
+  }
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const stockUpdates: Array<{
+        ref: ReturnType<typeof doc>;
+        nextStock: number;
+      }> = [];
+
+      for (const [productId, info] of qtyByProduct.entries()) {
+        const prodRef = doc(db, 'products', productId);
+        const prodSnap = await tx.get(prodRef);
+        if (prodSnap.exists()) {
+          const data = prodSnap.data() as Partial<Product>;
+          if (data.trackStock === true) {
+            const currentStock = Math.max(0, Math.floor(Number(data.stockQuantity) || 0));
+            if (currentStock < info.qty) {
+              throw new Error(
+                `INSUFFICIENT_STOCK:Estoque insuficiente para "${info.name}". Disponível: ${currentStock} unidade(s).`,
+              );
+            }
+            stockUpdates.push({
+              ref: prodRef,
+              nextStock: currentStock - info.qty,
+            });
+          }
+        }
+      }
+
+      for (const upd of stockUpdates) {
+        tx.update(upd.ref, {
+          stockQuantity: upd.nextStock,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(doc(db, 'orders', orderId), {
+        orderCode: order.orderCode.slice(0, 20),
+        customerUid: order.customerUid,
+        customerName: order.customerName.trim().slice(0, 120),
+        customerPhone: order.customerPhone.trim().slice(0, 30),
+        deliveryType: order.deliveryType,
+        cep: order.cep.trim().slice(0, 20),
+        street: order.street.trim().slice(0, 160),
+        number: order.number.trim().slice(0, 30),
+        neighborhood: order.neighborhood.trim().slice(0, 120),
+        city: order.city.trim().slice(0, 100) || 'Rio Grande do Sul',
+        state: 'RS',
+        complement: order.complement.trim().slice(0, 120),
+        reference: order.reference.trim().slice(0, 160),
+        paymentMethod: order.paymentMethod,
+        needsChange: Boolean(order.needsChange),
+        changeFor: Math.max(0, Number(order.changeFor) || 0),
+        items: order.items.slice(0, 30),
+        subtotal: Math.max(0, Number(order.subtotal) || 0),
+        deliveryFee: Math.max(0, Number(order.deliveryFee) || 0),
+        discount: Math.max(0, Number(order.discount) || 0),
+        total: Math.max(0, Number(order.total) || 0),
+        promoCode: order.promoCode.trim().slice(0, 40),
+        status: 'pending',
+        cancelReason: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
     return orderId;
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('INSUFFICIENT_STOCK:')) {
+      throw new Error(error.message.replace('INSUFFICIENT_STOCK:', ''));
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -548,13 +611,76 @@ export async function updateOrderStatus(
   orderId: string,
   status: OrderStatus,
   cancelReason = '',
+  clearValuesOnCancel = false,
 ): Promise<void> {
   const path = `orders/${orderId}`;
   try {
-    await updateDoc(doc(db, 'orders', orderId), {
-      status,
-      cancelReason: cancelReason.trim().slice(0, 200),
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'orders', orderId);
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) return;
+
+      const existingOrder = orderSnap.data() as Omit<OrderRecord, 'id'>;
+      const restockUpdates: Array<{
+        ref: ReturnType<typeof doc>;
+        nextStock: number;
+      }> = [];
+
+      if (status === 'cancelled' && existingOrder.status !== 'cancelled') {
+        const qtyByProduct = new Map<string, number>();
+        for (const item of existingOrder.items || []) {
+          if (!item.productId) continue;
+          const prev = qtyByProduct.get(item.productId) ?? 0;
+          qtyByProduct.set(
+            item.productId,
+            prev + Math.max(1, Math.floor(Number(item.quantity) || 1)),
+          );
+        }
+
+        for (const [productId, restoreQty] of qtyByProduct.entries()) {
+          const prodRef = doc(db, 'products', productId);
+          const prodSnap = await tx.get(prodRef);
+          if (prodSnap.exists()) {
+            const pData = prodSnap.data() as Partial<Product>;
+            if (pData.trackStock === true) {
+              const currentStock = Math.max(0, Math.floor(Number(pData.stockQuantity) || 0));
+              restockUpdates.push({
+                ref: prodRef,
+                nextStock: Math.min(100000, currentStock + restoreQty),
+              });
+            }
+          }
+        }
+      }
+
+      for (const upd of restockUpdates) {
+        tx.update(upd.ref, {
+          stockQuantity: upd.nextStock,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const updatePayload: Record<string, unknown> = {
+        status,
+        cancelReason: cancelReason.trim().slice(0, 200),
+        updatedAt: serverTimestamp(),
+      };
+
+      if (status === 'cancelled' && clearValuesOnCancel) {
+        updatePayload.subtotal = 0;
+        updatePayload.deliveryFee = 0;
+        updatePayload.discount = 0;
+        updatePayload.total = 0;
+        updatePayload.needsChange = false;
+        updatePayload.changeFor = 0;
+        updatePayload.items = (existingOrder.items || []).map((item) => ({
+          ...item,
+          unitPrice: 0,
+          lineTotal: 0,
+        }));
+      }
+
+      tx.update(orderRef, updatePayload);
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);

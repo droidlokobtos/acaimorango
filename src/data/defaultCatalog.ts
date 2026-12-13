@@ -106,6 +106,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   allowDelivery: true,
   allowPickup: true,
   isOpen: true,
+  clearCancelledOrderValues: false,
 };
 
 export const DEFAULT_CATEGORIES: Category[] = [
@@ -209,6 +210,8 @@ export const DEFAULT_PRODUCTS: Product[] = [
     allowCustomization: true,
     freeToppingsLimit: 3,
     sizes: DEFAULT_SIZES,
+    trackStock: false,
+    stockQuantity: 0,
     sortOrder: 1,
   },
 ];

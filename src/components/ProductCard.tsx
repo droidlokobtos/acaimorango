@@ -30,19 +30,29 @@ export const ProductCard: React.FC<ProductCardProps> = ({
     product.promoPrice !== null &&
     product.promoPrice >= 0 &&
     product.promoPrice < product.basePrice;
+  const isOutOfStock = Boolean(product.trackStock && product.stockQuantity <= 0);
+  const isLowStock = Boolean(
+    product.trackStock && product.stockQuantity > 0 && product.stockQuantity <= 5,
+  );
 
   return (
     <article
-      onClick={() => onSelect(product)}
-      className="group cursor-pointer bg-white rounded-2xl border border-[#EFE6F2] overflow-hidden flex flex-col transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md hover:shadow-[#4A0E78]/8"
+      onClick={!isOutOfStock ? () => onSelect(product) : undefined}
+      className={`group bg-white rounded-2xl border border-[#EFE6F2] overflow-hidden flex flex-col transition-all duration-200 ${
+        isOutOfStock
+          ? 'opacity-75 cursor-not-allowed'
+          : 'cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:shadow-[#4A0E78]/8'
+      }`}
     >
       <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#FBF6F0]">
         <SafeImage
           src={product.imageUrl}
           alt={product.name}
-          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+          className={`w-full h-full object-cover transition-transform duration-300 ${
+            isOutOfStock ? 'grayscale-[40%]' : 'group-hover:scale-[1.03]'
+          }`}
         />
-        {product.promoTag && (
+        {product.promoTag && !isOutOfStock && (
           <div
             style={{ backgroundColor: accentColor }}
             className="absolute top-3 left-3 text-white text-xs font-semibold px-2.5 py-1 rounded-md shadow-sm"
@@ -50,15 +60,29 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             {product.promoTag}
           </div>
         )}
+        {isOutOfStock && (
+          <div className="absolute top-3 right-3 bg-[#1E1028]/90 text-white text-xs font-bold px-2.5 py-1 rounded-md shadow-sm">
+            ESGOTADO
+          </div>
+        )}
       </div>
 
       <div className="p-4 flex flex-col flex-1 justify-between gap-3">
         <div>
-          {categoryName && (
-            <p className="text-xs font-medium text-[#7A6589] mb-1 truncate">
-              {categoryName}
-            </p>
-          )}
+          <div className="flex items-center justify-between gap-2 mb-1">
+            {categoryName ? (
+              <p className="text-xs font-medium text-[#7A6589] truncate">
+                {categoryName}
+              </p>
+            ) : (
+              <span />
+            )}
+            {isLowStock && (
+              <span className="text-[11px] font-bold text-[#B45309] whitespace-nowrap">
+                Restam {product.stockQuantity} un.
+              </span>
+            )}
+          </div>
           <h3
             style={{ color: darkColor }}
             className="font-display text-base font-bold leading-snug line-clamp-1"
@@ -90,15 +114,16 @@ export const ProductCard: React.FC<ProductCardProps> = ({
 
           <button
             type="button"
+            disabled={isOutOfStock}
             onClick={(e) => {
               e.stopPropagation();
-              onSelect(product);
+              if (!isOutOfStock) onSelect(product);
             }}
-            style={{ backgroundColor: primaryColor }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl text-white text-xs font-bold tracking-wide hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+            style={{ backgroundColor: isOutOfStock ? '#9E8CAB' : primaryColor }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl text-white text-xs font-bold tracking-wide hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 disabled:cursor-not-allowed"
           >
-            <Plus className="w-4 h-4" />
-            <span>ADICIONAR</span>
+            {!isOutOfStock && <Plus className="w-4 h-4" />}
+            <span>{isOutOfStock ? 'ESGOTADO' : 'ADICIONAR'}</span>
           </button>
         </div>
       </div>

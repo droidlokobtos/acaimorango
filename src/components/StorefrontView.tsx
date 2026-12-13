@@ -258,8 +258,12 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    const availableProducts = activeProducts.filter(
+                      (p) => !p.trackStock || p.stockQuantity > 0,
+                    );
                     const customProd =
-                      activeProducts.find((p) => p.categoryId === 'cat_monte') ||
+                      availableProducts.find((p) => p.categoryId === 'cat_monte') ||
+                      availableProducts[0] ||
                       activeProducts[0];
                     if (customProd) onSelectProduct(customProd);
                   }}

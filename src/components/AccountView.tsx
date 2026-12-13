@@ -46,6 +46,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [loginError, setLoginError] = useState('');
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -176,11 +177,34 @@ export const AccountView: React.FC<AccountViewProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => void signInWithGoogle()}
+            onClick={async () => {
+              setLoginError('');
+              try {
+                await signInWithGoogle();
+              } catch (err: unknown) {
+                const code = (err as { code?: string })?.code || '';
+                if (code === 'auth/unauthorized-domain') {
+                  setLoginError(
+                    `O domínio "${window.location.hostname}" ainda não está autorizado no Firebase Authentication (Authentication > Settings > Authorized domains).`,
+                  );
+                } else if (code === 'auth/popup-blocked') {
+                  setLoginError(
+                    'O navegador bloqueou a janela do Google. Permita pop-ups para este site e tente novamente.',
+                  );
+                } else {
+                  setLoginError('Não foi possível concluir o login com Google.');
+                }
+              }
+            }}
             className="px-6 py-3 rounded-xl bg-[#4A0E78] text-white text-sm font-bold hover:bg-[#5B1491] transition-colors"
           >
             Entrar com Google
           </button>
+          {loginError && (
+            <p className="text-xs font-medium text-[#BE123C] bg-[#FFF1F2] border border-[#FECDD3] px-3 py-2 rounded-xl max-w-md mx-auto">
+              {loginError}
+            </p>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -396,6 +420,11 @@ export const AccountView: React.FC<AccountViewProps> = ({
                           {it.quantity}x {it.productName} ({it.sizeLabel})
                         </p>
                       ))}
+                      {ord.status === 'cancelled' && ord.total === 0 && (
+                        <p className="text-[11px] font-medium text-[#7A6589] pt-1">
+                          Valores zerados após cancelamento pela loja.
+                        </p>
+                      )}
                     </div>
                   </div>
                 ))}

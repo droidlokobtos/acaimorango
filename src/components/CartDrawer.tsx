@@ -18,6 +18,7 @@ import type {
   DeliveryType,
   DeliveryZone,
   PaymentMethod,
+  Product,
   Promotion,
   StoreSettings,
   UserProfile,
@@ -39,6 +40,7 @@ interface CartDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   items: CartItem[];
+  products?: Product[];
   settings: StoreSettings;
   deliveryZones: DeliveryZone[];
   promotions: Promotion[];
@@ -48,6 +50,7 @@ interface CartDrawerProps {
   onRemoveItem: (cartItemId: string) => void;
   onEditItem: (item: CartItem) => void;
   onClearCart: () => void;
+  onOrderCreated?: () => Promise<void>;
   currentUserUid: string | null;
   savedProfile: UserProfile | null;
   onGoToAdminSettings: () => void;
@@ -59,6 +62,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   isOpen,
   onClose,
   items,
+  products = [],
   settings,
   deliveryZones,
   promotions,
@@ -68,6 +72,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   onRemoveItem,
   onEditItem,
   onClearCart,
+  onOrderCreated,
   currentUserUid,
   savedProfile,
   onGoToAdminSettings,
@@ -189,6 +194,32 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const belowMinOrder =
     settings.minOrderValue > 0 && subtotal < settings.minOrderValue && deliveryType === 'delivery';
 
+  const cartQtyByProduct = new Map<string, number>();
+  for (const cartItem of items) {
+    cartQtyByProduct.set(
+      cartItem.product.id,
+      (cartQtyByProduct.get(cartItem.product.id) ?? 0) + cartItem.quantity,
+    );
+  }
+
+  const getLiveProduct = (cartItem: CartItem): Product =>
+    products.find((p) => p.id === cartItem.product.id) || cartItem.product;
+
+  const stockIssues = items.reduce<string[]>((acc, cartItem) => {
+    const liveProd = getLiveProduct(cartItem);
+    if (!liveProd.trackStock) return acc;
+    const requestedTotal = cartQtyByProduct.get(liveProd.id) ?? cartItem.quantity;
+    if (requestedTotal > liveProd.stockQuantity) {
+      const msg =
+        liveProd.stockQuantity <= 0
+          ? `"${liveProd.name}" está esgotado.`
+          : `"${liveProd.name}" tem apenas ${liveProd.stockQuantity} unidade(s) em estoque.`;
+      if (!acc.includes(msg)) acc.push(msg);
+    }
+    return acc;
+  }, []);
+  const hasStockIssue = stockIssues.length > 0;
+
   const handleApplyCoupon = () => {
     const code = couponInput.trim().toUpperCase();
     if (!code) {
@@ -223,6 +254,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     }
     if (items.length === 0) {
       setFormError('Seu carrinho está vazio.');
+      return;
+    }
+    if (hasStockIssue) {
+      setFormError(stockIssues[0]);
       return;
     }
     if (!customerName.trim()) {
@@ -348,6 +383,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       setCompletedWhatsAppUrl(waUrl);
       setStep('success');
       onClearCart();
+      void onOrderCreated?.();
 
       if (waUrl) {
         const link = document.createElement('a');
@@ -359,11 +395,16 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         document.body.removeChild(link);
       }
     } catch (err) {
-      setFormError(
-        err instanceof Error
-          ? 'Não foi possível registrar o pedido. Verifique os dados do RS e tente novamente.'
-          : 'Erro ao finalizar pedido.',
-      );
+      if (err instanceof Error && err.message.includes('Estoque insuficiente')) {
+        setFormError(err.message);
+        void onOrderCreated?.();
+      } else {
+        setFormError(
+          err instanceof Error
+            ? 'Não foi possível registrar o pedido. Verifique os dados do RS e tente novamente.'
+            : 'Erro ao finalizar pedido.',
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -587,9 +628,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                           </span>
                           <button
                             type="button"
+                            disabled={(() => {
+                              const liveProd = getLiveProduct(item);
+                              if (!liveProd.trackStock) return false;
+                              const totalForProd = cartQtyByProduct.get(liveProd.id) ?? item.quantity;
+                              return totalForProd >= liveProd.stockQuantity;
+                            })()}
                             onClick={() => onUpdateQuantity(item.cartItemId, 1)}
                             aria-label="Aumentar"
-                            className="w-7 h-7 rounded-md flex items-center justify-center text-[#4A0E78] hover:bg-[#FAF6FC]"
+                            className="w-7 h-7 rounded-md flex items-center justify-center text-[#4A0E78] hover:bg-[#FAF6FC] disabled:opacity-40"
                           >
                             <Plus className="w-3.5 h-3.5" />
                           </button>
@@ -697,6 +744,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               {belowMinOrder && (
                 <div className="p-3 rounded-xl bg-[#FFF1F2] text-xs font-medium text-[#BE123C]">
                   Pedido mínimo para entrega: {formatCurrency(settings.minOrderValue)}. Complete o pedido ou selecione retirada na loja.
+                </div>
+              )}
+
+              {hasStockIssue && (
+                <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs font-semibold text-[#B91C1C]">
+                  {stockIssues.join(' ')} Ajuste as quantidades para continuar.
                 </div>
               )}
 
@@ -1112,7 +1165,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
             {step === 'cart' ? (
               <button
                 type="button"
-                disabled={belowMinOrder || !settings.isOpen}
+                disabled={belowMinOrder || !settings.isOpen || hasStockIssue}
                 onClick={() => setStep('checkout')}
                 style={{ backgroundColor: primaryColor }}
                 className="w-full h-12 rounded-xl disabled:opacity-50 text-white font-bold text-sm transition-colors"

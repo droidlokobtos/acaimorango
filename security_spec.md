@@ -1,7 +1,7 @@
 # Security Specification — Açaí da Morango
 
 ## 1. Data Invariants
-1. **Admin-Only Catalog & Store Configuration**: Only verified administrators (`isAdmin()`) can create, update, or delete `storeSettings`, `categories`, `products`, `toppings`, `promotions`, and `deliveryZones`.
+1. **Admin-Only Catalog & Store Configuration**: Only verified administrators (`isAdmin()`) can create, update, or delete `storeSettings`, `categories`, `products`, `toppings`, `promotions`, and `deliveryZones`. The sole exception is a tightly bounded customer checkout update on `/products/{productId}` where `active == true && trackStock == true`, restricting `affectedKeys()` strictly to `['stockQuantity', 'updatedAt']`, requiring `0 <= incoming.stockQuantity < existing.stockQuantity` and decrement `<= 50`.
 2. **PII Isolation on Orders**: `orders` documents contain customer PII (`customerName`, `customerPhone`, street address). Blanket `read` or `list` is strictly forbidden; only `isAdmin()` or the authenticated `customerUid == request.auth.uid` can read orders.
 3. **Order Integrity**: Every created `order` must have `status == 'pending'`, non-negative financial totals (`subtotal >= 0`, `deliveryFee >= 0`, `discount >= 0`, `total >= 0`), bounded `items` (`1..30`), server-enforced `createdAt == request.time`, and immutable `createdAt`/`customerUid` on updates.
 4. **Private Customer Profiles**: `/users/{userId}/profile/{profileId}` is strictly readable and writable only by the matching verified user (`request.auth.uid == userId`) or an administrator, with `uid == userId` enforced inside the document payload.
@@ -24,3 +24,4 @@
 12. **Unbounded Array / Payload DoS**: Product or order submitted with `> 30` items or `> 1000` char description -> `PERMISSION_DENIED`.
 13. **Out-of-State Delivery Order (Non-RS)**: Order submitted with `state: 'SP'` or `cep: '01310-100'` -> `PERMISSION_DENIED`.
 14. **Paused / Cross-User Manager Read**: Non-admin user attempts `list(/managers)` or `get(/managers/other_email)` -> `PERMISSION_DENIED`.
+15. **Unauthorized Stock Increase / Price Tampering**: Customer attempts to increment `stockQuantity` or alter `basePrice` during checkout update on `/products/{productId}` -> `PERMISSION_DENIED`.
