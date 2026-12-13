@@ -66,7 +66,7 @@ service cloud.firestore {
         'whatsappNumber', 'address', 'city', 'state', 'allowedCitiesRS',
         'openingHours', 'minOrderValue', 'estimatedDeliveryTime', 'welcomeMessage',
         'instagramUrl', 'facebookUrl', 'acceptedPaymentMethods', 'allowDelivery', 'allowPickup',
-        'isOpen', 'clearCancelledOrderValues', 'updatedAt'
+        'isOpen', 'clearCancelledOrderValues', 'autoAssignCourier', 'autoOpenCourierWhatsApp', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
         'storeName', 'storeTagline', 'logoUrl', 'heroBannerUrl', 'heroTitle', 'heroSubtitle',
@@ -76,7 +76,7 @@ service cloud.firestore {
         'whatsappNumber', 'address', 'city', 'state', 'allowedCitiesRS',
         'openingHours', 'minOrderValue', 'estimatedDeliveryTime', 'welcomeMessage',
         'instagramUrl', 'facebookUrl', 'acceptedPaymentMethods', 'allowDelivery', 'allowPickup',
-        'isOpen', 'clearCancelledOrderValues', 'updatedAt'
+        'isOpen', 'clearCancelledOrderValues', 'autoAssignCourier', 'autoOpenCourierWhatsApp', 'updatedAt'
       ]) &&
       data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 100 &&
       data.storeTagline is string && data.storeTagline.size() <= 160 &&
@@ -114,6 +114,8 @@ service cloud.firestore {
       data.allowPickup is bool &&
       data.isOpen is bool &&
       data.clearCancelledOrderValues is bool &&
+      data.autoAssignCourier is bool &&
+      data.autoOpenCourierWhatsApp is bool &&
       data.updatedAt is timestamp;
     }
 
@@ -231,6 +233,7 @@ service cloud.firestore {
         'street', 'number', 'neighborhood', 'city', 'state', 'complement', 'reference',
         'paymentMethod', 'needsChange', 'changeFor', 'items', 'subtotal',
         'deliveryFee', 'discount', 'total', 'promoCode', 'status', 'cancelReason',
+        'courierId', 'courierName', 'courierPhone', 'courierEmail', 'courierNotifiedAt',
         'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
@@ -238,6 +241,7 @@ service cloud.firestore {
         'street', 'number', 'neighborhood', 'city', 'state', 'complement', 'reference',
         'paymentMethod', 'needsChange', 'changeFor', 'items', 'subtotal',
         'deliveryFee', 'discount', 'total', 'promoCode', 'status', 'cancelReason',
+        'courierId', 'courierName', 'courierPhone', 'courierEmail', 'courierNotifiedAt',
         'createdAt', 'updatedAt'
       ]) &&
       data.orderCode is string && data.orderCode.size() >= 1 && data.orderCode.size() <= 20 &&
@@ -269,6 +273,12 @@ service cloud.firestore {
       data.promoCode is string && data.promoCode.size() <= 40 &&
       data.status in ['pending', 'preparing', 'delivering', 'completed', 'cancelled'] &&
       data.cancelReason is string && data.cancelReason.size() <= 200 &&
+      data.courierId is string && data.courierId.size() <= 128 &&
+      data.courierName is string && data.courierName.size() <= 120 &&
+      data.courierPhone is string && data.courierPhone.size() <= 30 &&
+      data.courierEmail is string && data.courierEmail.size() <= 160 &&
+      data.courierEmail == data.courierEmail.lower() &&
+      data.courierNotifiedAt is string && data.courierNotifiedAt.size() <= 40 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -316,6 +326,31 @@ service cloud.firestore {
       data.roleLabel is string && data.roleLabel.size() <= 80 &&
       data.active is bool &&
       data.addedByEmail is string && data.addedByEmail.size() <= 160 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCourier(data) {
+      return data.keys().hasAll([
+        'name', 'whatsappNumber', 'email', 'vehicle', 'plate', 'city',
+        'assignedNeighborhoods', 'active', 'available', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'name', 'whatsappNumber', 'email', 'vehicle', 'plate', 'city',
+        'assignedNeighborhoods', 'active', 'available', 'createdAt', 'updatedAt'
+      ]) &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+      data.whatsappNumber is string && data.whatsappNumber.size() >= 5 && data.whatsappNumber.size() <= 30 &&
+      data.email is string && data.email.size() <= 160 && data.email == data.email.lower() &&
+      data.vehicle in ['Moto', 'Bicicleta', 'Carro', 'Outro'] &&
+      data.plate is string && data.plate.size() <= 20 &&
+      data.city is string && data.city.size() <= 100 &&
+      data.assignedNeighborhoods is list && data.assignedNeighborhoods.size() <= 100 &&
+      (data.assignedNeighborhoods.size() == 0 || (
+        data.assignedNeighborhoods[0] is string && data.assignedNeighborhoods[0].size() <= 120
+      )) &&
+      data.active is bool &&
+      data.available is bool &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -388,8 +423,28 @@ service cloud.firestore {
     }
 
     match /orders/{orderId} {
-      allow get: if isValidId(orderId) && (isAdmin() || (isVerifiedUser() && existing().customerUid == request.auth.uid));
-      allow list: if isAdmin() || (isVerifiedUser() && resource.data.customerUid == request.auth.uid);
+      allow get: if isValidId(orderId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().customerUid == request.auth.uid) ||
+        (
+          isVerifiedUser() &&
+          request.auth.token.email is string &&
+          'courierEmail' in existing() &&
+          existing().courierEmail is string &&
+          existing().courierEmail != '' &&
+          existing().courierEmail == request.auth.token.email.lower()
+        )
+      );
+      allow list: if isAdmin() ||
+        (isVerifiedUser() && resource.data.customerUid == request.auth.uid) ||
+        (
+          isVerifiedUser() &&
+          request.auth.token.email is string &&
+          'courierEmail' in resource.data &&
+          resource.data.courierEmail is string &&
+          resource.data.courierEmail != '' &&
+          resource.data.courierEmail == request.auth.token.email.lower()
+        );
       allow create: if isValidId(orderId) &&
         isValidOrder(incoming()) &&
         incoming().status == 'pending' &&
@@ -399,12 +454,28 @@ service cloud.firestore {
           incoming().customerUid == null ||
           (isVerifiedUser() && incoming().customerUid == request.auth.uid)
         );
-      allow update: if isAdmin() &&
-        isValidId(orderId) &&
+      allow update: if isValidId(orderId) &&
         isValidOrder(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         incoming().customerUid == existing().customerUid &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isVerifiedUser() &&
+            request.auth.token.email is string &&
+            'courierEmail' in existing() &&
+            existing().courierEmail is string &&
+            existing().courierEmail != '' &&
+            existing().courierEmail == request.auth.token.email.lower() &&
+            existing().status in ['pending', 'preparing', 'delivering'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+            (
+              (existing().status in ['pending', 'preparing'] && incoming().status == 'delivering') ||
+              (existing().status == 'delivering' && incoming().status == 'completed')
+            )
+          )
+        );
       allow delete: if isAdmin() && isValidId(orderId);
     }
 
@@ -438,6 +509,46 @@ service cloud.firestore {
       allow create: if isAdmin() && isValidId(managerId) && isValidManagerUser(incoming(), managerId) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isAdmin() && isValidId(managerId) && isValidManagerUser(incoming(), managerId) && incoming().createdAt == existing().createdAt && incoming().email == existing().email && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(managerId);
+    }
+
+    match /couriers/{courierId} {
+      allow get: if isValidId(courierId) && (
+        isAdmin() || (
+          isVerifiedUser() &&
+          request.auth.token.email is string &&
+          'email' in existing() &&
+          existing().email is string &&
+          existing().email != '' &&
+          existing().email == request.auth.token.email.lower()
+        )
+      );
+      allow list: if isAdmin() || (
+        isVerifiedUser() &&
+        request.auth.token.email is string &&
+        'email' in resource.data &&
+        resource.data.email is string &&
+        resource.data.email != '' &&
+        resource.data.email == request.auth.token.email.lower()
+      );
+      allow create: if isAdmin() && isValidId(courierId) && isValidCourier(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(courierId) &&
+        isValidCourier(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isVerifiedUser() &&
+            request.auth.token.email is string &&
+            'email' in existing() &&
+            existing().email is string &&
+            existing().email != '' &&
+            existing().email == request.auth.token.email.lower() &&
+            existing().active == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['available', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(courierId);
     }
   }
 }

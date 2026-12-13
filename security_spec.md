@@ -8,11 +8,12 @@
 5. **No Self-Assigned Admin or Manager Roles**: Standard users cannot write to `/admins/{adminUid}` or `/managers/{managerId}` or escalate privileges. Only existing admins/managers (or the bootstrapped owner email with `email_verified == true`) can manage `/admins` and `/managers`. Managers must have `email_verified == true`, `active == true`, and `managerId == emailToKey(email)`.
 6. **Strict Schema & ID Guards**: Every document ID matches `^[a-zA-Z0-9_\-]+$` (`<= 128` chars), and every write uses `keys().hasAll(...)` and `keys().hasOnly(...)` with explicit `.size()` bounds on all strings and lists.
 7. **Rio Grande do Sul (RS) Exclusivity**: Every created `order` enforces `state == 'RS'`, and delivery orders strictly validate CEP range `90000-000` to `99999-999` (`^9[0-9]{4}-?[0-9]{3}$`).
+8. **Courier PII Isolation & Scoped Delivery Transitions**: `/couriers/{courierId}` contains driver phone/plate/email PII and is readable/listable only by `isAdmin()` or the verified courier whose email matches `email`. Active couriers may only toggle their own `available` status on `/couriers/{courierId}` and advance assigned orders (`courierEmail == token.email.lower()`) strictly along `pending/preparing -> delivering -> completed`.
 
 ## 2. Dirty Dozen Payloads (Adversarial Test Matrix)
 1. **Unauthenticated Product Write**: Guest attempts to `create` or `update` `/products/prod1` -> `PERMISSION_DENIED`.
 2. **Non-Admin StoreSettings Tampering**: Signed-in customer attempts to modify `whatsappNumber` on `/storeSettings/main` -> `PERMISSION_DENIED`.
-3. **Blanket Order List Scraping**: Signed-in non-admin queries `/orders` without `where('customerUid', '==', uid)` -> `PERMISSION_DENIED`.
+3. **Blanket Order List Scraping**: Signed-in non-admin queries `/orders` without `where('customerUid', '==', uid)` or `where('courierEmail', '==', email)` -> `PERMISSION_DENIED`.
 4. **Cross-User Order Get**: User A attempts `get(/orders/orderBelongingToUserB)` -> `PERMISSION_DENIED`.
 5. **Shadow Field Injection on Order**: Payload includes `isPaid: true` or `adminOverride: true` -> `PERMISSION_DENIED` (`hasOnly` rejects).
 6. **Order Status Shortcutting**: Customer attempts to create an order with `status: 'completed'` -> `PERMISSION_DENIED`.
@@ -25,3 +26,5 @@
 13. **Out-of-State Delivery Order (Non-RS)**: Order submitted with `state: 'SP'` or `cep: '01310-100'` -> `PERMISSION_DENIED`.
 14. **Paused / Cross-User Manager Read**: Non-admin user attempts `list(/managers)` or `get(/managers/other_email)` -> `PERMISSION_DENIED`.
 15. **Unauthorized Stock Increase / Price Tampering**: Customer attempts to increment `stockQuantity` or alter `basePrice` during checkout update on `/products/{productId}` -> `PERMISSION_DENIED`.
+16. **Blanket Courier List Scraping / Self-Registration**: Non-admin attempts `list(/couriers)` without email scope or `create(/couriers/c1)` -> `PERMISSION_DENIED`.
+17. **Courier Financial Tampering on Assigned Order**: Assigned courier attempts to change `total` or `deliveryFee` while updating `status` -> `PERMISSION_DENIED`.

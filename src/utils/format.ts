@@ -1,6 +1,7 @@
 import type {
   CartItem,
   DeliveryType,
+  OrderRecord,
   PaymentMethod,
   Product,
   ProductSize,
@@ -263,6 +264,99 @@ export function buildWhatsAppOrderMessage(params: WhatsAppMessageParams): string
   lines.push(`Obrigado por escolher o ${titleName}! 💜`);
 
   return lines.join('\n');
+}
+
+export function buildGoogleMapsAddressUrl(
+  order: Pick<OrderRecord, 'street' | 'number' | 'neighborhood' | 'city' | 'state' | 'cep'>,
+): string {
+  const parts = [
+    order.street && order.number ? `${order.street}, ${order.number}` : order.street,
+    order.neighborhood,
+    order.city ? `${order.city} - ${order.state || 'RS'}` : 'RS',
+    order.cep,
+  ]
+    .map((p) => (p || '').trim())
+    .filter(Boolean);
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(parts.join(', '))}`;
+}
+
+export function buildCourierWhatsAppMessage(
+  order: OrderRecord,
+  storeName: string,
+  courierName?: string,
+): string {
+  const lines: string[] = [];
+  const titleName = (storeName || 'AÇAÍ DA MORANGO').toUpperCase();
+  const orderCode = order.orderCode || order.id.slice(-4).toUpperCase();
+
+  lines.push(`🛵 *NOVA ENTREGA #${orderCode} — ${titleName}*`);
+  if (courierName?.trim()) {
+    lines.push(`Entregador: ${courierName.trim()}`);
+  }
+  lines.push('');
+  lines.push(`👤 *Cliente:* ${order.customerName}`);
+  lines.push(`📞 *Telefone/WhatsApp:* ${order.customerPhone}`);
+  lines.push('');
+
+  if (order.deliveryType === 'pickup') {
+    lines.push('🏪 *MODALIDADE:* RETIRADA NA LOJA');
+  } else {
+    lines.push('📍 *ENDEREÇO COMPLETO (RS)*');
+    lines.push(`Rua: ${order.street}, ${order.number}`);
+    if (order.complement?.trim()) lines.push(`Complemento: ${order.complement.trim()}`);
+    lines.push(`Bairro: ${order.neighborhood}`);
+    lines.push(`Cidade/UF: ${order.city} - ${order.state || 'RS'}`);
+    if (order.cep?.trim()) lines.push(`CEP: ${order.cep.trim()}`);
+    if (order.reference?.trim()) lines.push(`Referência: ${order.reference.trim()}`);
+    lines.push(`🗺️ Rota no Mapa: ${buildGoogleMapsAddressUrl(order)}`);
+  }
+
+  lines.push('');
+  lines.push('📦 *ITENS DO PEDIDO*');
+  for (const item of order.items || []) {
+    lines.push(`• ${item.quantity}x ${item.productName} (${item.sizeLabel})`);
+    if (item.toppings?.length) {
+      lines.push(`  Acomp: ${item.toppings.join(', ')}`);
+    }
+    if (item.premiumToppings?.length) {
+      lines.push(`  Adicionais: ${item.premiumToppings.join(', ')}`);
+    }
+    if (item.notes?.trim()) {
+      lines.push(`  Obs: ${item.notes.trim()}`);
+    }
+  }
+
+  lines.push('');
+  lines.push('💳 *PAGAMENTO / COBRANÇA*');
+  lines.push(`Forma: ${PAYMENT_LABELS[order.paymentMethod]}`);
+  if (order.paymentMethod === 'cash') {
+    if (order.needsChange && order.changeFor > 0) {
+      const changeReturn = Math.max(0, order.changeFor - order.total);
+      lines.push(
+        `Troco para: ${formatCurrency(order.changeFor)} (LEVAR ${formatCurrency(changeReturn)} DE TROCO)`,
+      );
+    } else {
+      lines.push('Troco: Não precisa');
+    }
+  }
+  lines.push(`Taxa de entrega: ${formatCurrency(order.deliveryFee)}`);
+  lines.push(`*TOTAL A RECEBER: ${formatCurrency(order.total)}*`);
+  lines.push('');
+  lines.push('Bom trabalho e boa entrega! 💜');
+
+  return lines.join('\n');
+}
+
+export function buildCourierWhatsAppHref(
+  order: OrderRecord,
+  courierPhone: string,
+  storeName: string,
+  courierName?: string,
+): string {
+  const cleanPhone = normalizePhoneForWhatsApp(courierPhone);
+  if (!cleanPhone) return '';
+  const text = buildCourierWhatsAppMessage(order, storeName, courierName);
+  return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`;
 }
 
 export function slugify(text: string): string {

@@ -96,7 +96,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
       </header>
 
       {/* Mobile Floating Cart Bar */}
-      {cartCount > 0 && activeTab !== 'cart' && activeTab !== 'admin' && (
+      {cartCount > 0 && activeTab !== 'cart' && activeTab !== 'admin' && activeTab !== 'courier' && (
         <div className="md:hidden fixed bottom-[64px] left-3 right-3 z-30">
           <button
             type="button"
@@ -191,17 +191,24 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             type="button"
             onClick={() => onSelectTab('account')}
             style={{
-              color: activeTab === 'account' || activeTab === 'admin' ? darkColor : '#6E5B7B',
+              color:
+                activeTab === 'account' || activeTab === 'admin' || activeTab === 'courier'
+                  ? darkColor
+                  : '#6E5B7B',
             }}
             className={`flex flex-col items-center justify-center min-h-[44px] text-[11px] transition-colors ${
-              activeTab === 'account' || activeTab === 'admin' ? 'font-semibold' : 'font-medium'
+              activeTab === 'account' || activeTab === 'admin' || activeTab === 'courier'
+                ? 'font-semibold'
+                : 'font-medium'
             }`}
           >
             <User
               className="w-5 h-5 mb-0.5"
               style={{
                 color:
-                  activeTab === 'account' || activeTab === 'admin' ? accentColor : undefined,
+                  activeTab === 'account' || activeTab === 'admin' || activeTab === 'courier'
+                    ? accentColor
+                    : undefined,
               }}
             />
             <span>Minha conta</span>

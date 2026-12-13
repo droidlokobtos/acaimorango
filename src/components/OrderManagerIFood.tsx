@@ -2,35 +2,51 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BellOff,
+  Bike,
   Check,
   CheckCircle2,
   Clock,
+  Copy,
   CreditCard,
+  ExternalLink,
   MapPin,
   MessageCircle,
   Package,
   Printer,
   RotateCcw,
   Search,
+  Send,
   Store,
   Trash2,
   Truck,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
+  assignCourierToOrder,
   deleteCancelledOrders,
   deleteOrder,
+  findBestAvailableCourier,
+  markOrderCourierNotified,
   saveStoreSettings,
+  subscribeCouriersForAdmin,
   subscribeOrdersForAdmin,
   updateOrderStatus,
 } from '../services/firestoreService.ts';
-import type { OrderRecord, OrderStatus, StoreSettings } from '../types/index.ts';
-import { formatCurrency, normalizePhoneForWhatsApp, PAYMENT_LABELS } from '../utils/format.ts';
+import type { Courier, OrderRecord, OrderStatus, StoreSettings } from '../types/index.ts';
+import {
+  buildCourierWhatsAppHref,
+  buildCourierWhatsAppMessage,
+  formatCurrency,
+  normalizePhoneForWhatsApp,
+  PAYMENT_LABELS,
+} from '../utils/format.ts';
 
 interface OrderManagerIFoodProps {
   settings: StoreSettings;
   onRefreshCatalog: () => Promise<void>;
   onOrdersCountChange?: (orders: OrderRecord[]) => void;
+  onCourierDispatched?: (alert: { order: OrderRecord; courier: Courier; waHref: string }) => void;
 }
 
 const STAGE_META: Record<
@@ -125,14 +141,29 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
   settings,
   onRefreshCatalog,
   onOrdersCountChange,
+  onCourierDispatched,
 }) => {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [couriers, setCouriers] = useState<Courier[]>([]);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [stageFilter, setStageFilter] = useState<'active' | OrderStatus>('active');
   const [searchTerm, setSearchTerm] = useState('');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [assigningCourierId, setAssigningCourierId] = useState(false);
+  const [copiedCourierMsg, setCopiedCourierMsg] = useState(false);
+  const [dispatchedAlert, setDispatchedAlert] = useState<{
+    order: OrderRecord;
+    courier: Courier;
+    waHref: string;
+    popupBlocked: boolean;
+  } | null>(null);
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission
+      : 'unsupported',
+  );
 
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelReason, setCancelReason] = useState('Produto indisponível no momento');
@@ -148,10 +179,19 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
 
   const prevPendingIdsRef = useRef<Set<string>>(new Set());
   const firstLoadRef = useRef(true);
+  const assigningOrderIdsRef = useRef<Set<string>>(new Set());
+  const autoOpenedOrderIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const unsubCouriers = subscribeCouriersForAdmin((liveCouriers) => {
+      setCouriers(liveCouriers);
+    });
+    return unsubCouriers;
   }, []);
 
   useEffect(() => {
@@ -162,10 +202,29 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
       const pendingIds = new Set(
         liveOrders.filter((o) => o.status === 'pending').map((o) => o.id),
       );
-      if (!firstLoadRef.current && soundEnabled) {
+      if (!firstLoadRef.current) {
         for (const pid of pendingIds) {
           if (!prevPendingIdsRef.current.has(pid)) {
-            playNewOrderChime();
+            if (soundEnabled) playNewOrderChime();
+            const newOrd = liveOrders.find((o) => o.id === pid);
+            if (
+              newOrd &&
+              typeof window !== 'undefined' &&
+              'Notification' in window &&
+              Notification.permission === 'granted'
+            ) {
+              try {
+                new Notification(`Novo Pedido #${newOrd.orderCode} — ${settings.storeName}`, {
+                  body: `${newOrd.customerName} · ${
+                    newOrd.deliveryType === 'pickup'
+                      ? 'Retirada na loja'
+                      : `${newOrd.street}, ${newOrd.number} (${newOrd.neighborhood})`
+                  } · ${formatCurrency(newOrd.total)}`,
+                });
+              } catch {
+                // Notification blocked
+              }
+            }
             break;
           }
         }
@@ -179,7 +238,86 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
       });
     });
     return unsub;
-  }, [soundEnabled]);
+  }, [soundEnabled, settings.storeName]);
+
+  // Automatic courier identification and WhatsApp dispatch preparation when delivery order arrives
+  useEffect(() => {
+    if (!settings.autoAssignCourier || couriers.length === 0 || orders.length === 0) return;
+
+    const unassignedPending = orders.filter(
+      (o) =>
+        o.deliveryType === 'delivery' &&
+        o.status === 'pending' &&
+        !o.courierId &&
+        !assigningOrderIdsRef.current.has(o.id),
+    );
+
+    if (unassignedPending.length === 0) return;
+
+    for (const order of unassignedPending) {
+      const bestCourier = findBestAvailableCourier(order, couriers, orders);
+      if (!bestCourier) continue;
+
+      assigningOrderIdsRef.current.add(order.id);
+      const waHref = buildCourierWhatsAppHref(
+        order,
+        bestCourier.whatsappNumber,
+        settings.storeName,
+        bestCourier.name,
+      );
+
+      let popupBlocked = false;
+      let markNotifiedNow = false;
+      if (
+        settings.autoOpenCourierWhatsApp &&
+        waHref &&
+        !autoOpenedOrderIdsRef.current.has(order.id)
+      ) {
+        autoOpenedOrderIdsRef.current.add(order.id);
+        const opened = window.open(waHref, '_blank', 'noopener,noreferrer');
+        if (opened) {
+          markNotifiedNow = true;
+        } else {
+          popupBlocked = true;
+        }
+      }
+
+      void assignCourierToOrder(order.id, bestCourier, markNotifiedNow)
+        .then(() => {
+          if (soundEnabled) playNewOrderChime();
+          const alertPayload = { order, courier: bestCourier, waHref, popupBlocked };
+          setDispatchedAlert(alertPayload);
+          onCourierDispatched?.({ order, courier: bestCourier, waHref });
+
+          if (
+            typeof window !== 'undefined' &&
+            'Notification' in window &&
+            Notification.permission === 'granted'
+          ) {
+            try {
+              new Notification(
+                `Entregador ${bestCourier.name} definido (#${order.orderCode})`,
+                {
+                  body: `${order.street}, ${order.number} - ${order.neighborhood}. Clique no Gestor para abrir WhatsApp do entregador.`,
+                },
+              );
+            } catch {
+              // Notification skipped
+            }
+          }
+        })
+        .catch(() => {
+          assigningOrderIdsRef.current.delete(order.id);
+        });
+    }
+  }, [
+    orders,
+    couriers,
+    settings.autoAssignCourier,
+    settings.autoOpenCourierWhatsApp,
+    settings.storeName,
+    soundEnabled,
+  ]);
 
   const counts = useMemo(() => {
     const c = { pending: 0, preparing: 0, delivering: 0, completed: 0, cancelled: 0 };
@@ -264,6 +402,46 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
     await onRefreshCatalog();
   };
 
+  const handleToggleAutoOpenCourierWhatsApp = async () => {
+    await saveStoreSettings({
+      ...settings,
+      autoOpenCourierWhatsApp: !settings.autoOpenCourierWhatsApp,
+    });
+    await onRefreshCatalog();
+  };
+
+  const handleRequestBrowserNotifications = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    try {
+      const res = await Notification.requestPermission();
+      setNotifPermission(res);
+      if (res === 'granted') playNewOrderChime();
+    } catch {
+      // Ignored
+    }
+  };
+
+  const handleManualCourierChange = async (order: OrderRecord, courierId: string) => {
+    setAssigningCourierId(true);
+    try {
+      const found = couriers.find((c) => c.id === courierId) || null;
+      await assignCourierToOrder(order.id, found, false);
+    } finally {
+      setAssigningCourierId(false);
+    }
+  };
+
+  const handleCopyCourierMessage = async (order: OrderRecord, courierName?: string) => {
+    try {
+      const msg = buildCourierWhatsAppMessage(order, settings.storeName, courierName);
+      await navigator.clipboard.writeText(msg);
+      setCopiedCourierMsg(true);
+      window.setTimeout(() => setCopiedCourierMsg(false), 2500);
+    } catch {
+      // Clipboard blocked
+    }
+  };
+
   const buildCustomerWhatsAppHref = (order: OrderRecord): string => {
     const phone = normalizePhoneForWhatsApp(order.customerPhone);
     if (!phone) return '';
@@ -335,6 +513,35 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
                 : 'Zerar valores ao cancelar: Desativado'}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={handleToggleAutoOpenCourierWhatsApp}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors ${
+              settings.autoOpenCourierWhatsApp
+                ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                : 'bg-[#FAF6FC] border-[#E4D5EC] text-[#5C4B68]'
+            }`}
+            title="Quando ativo, tenta abrir automaticamente o WhatsApp do entregador assim que o pedido cair"
+          >
+            <Bike className="w-3.5 h-3.5" />
+            <span>
+              {settings.autoOpenCourierWhatsApp
+                ? 'WhatsApp auto p/ Entregador: Ativo'
+                : 'WhatsApp auto p/ Entregador: Manual'}
+            </span>
+          </button>
+
+          {notifPermission !== 'unsupported' && notifPermission !== 'granted' && (
+            <button
+              type="button"
+              onClick={() => void handleRequestBrowserNotifications()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] text-xs font-semibold text-[#B45309]"
+            >
+              <Bell className="w-3.5 h-3.5" />
+              <span>Ativar notificações push</span>
+            </button>
+          )}
         </div>
 
         <div className="relative flex-1 lg:max-w-xs">
@@ -348,6 +555,63 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
           />
         </div>
       </div>
+
+      {/* Automatic Courier Dispatch Alert */}
+      {dispatchedAlert && (
+        <div className="bg-[#ECFDF5] border border-[#6EE7B7] rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-sm">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#059669] text-white flex items-center justify-center shrink-0">
+              <Bike className="w-5 h-5" />
+            </div>
+            <div className="space-y-0.5">
+              <p className="text-sm font-bold text-[#065F46]">
+                Entregador definido automaticamente: {dispatchedAlert.courier.name} (#
+                {dispatchedAlert.order.orderCode})
+              </p>
+              <p className="text-xs text-[#047857]">
+                {dispatchedAlert.order.street}, {dispatchedAlert.order.number} —{' '}
+                {dispatchedAlert.order.neighborhood} ({dispatchedAlert.order.city}/RS) ·{' '}
+                {formatCurrency(dispatchedAlert.order.total)}
+                {dispatchedAlert.popupBlocked &&
+                  ' · O navegador bloqueou a abertura automática do pop-up; clique no botão ao lado para enviar.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {dispatchedAlert.waHref && (
+              <a
+                href={dispatchedAlert.waHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => void markOrderCourierNotified(dispatchedAlert.order.id)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Enviar WhatsApp ao Entregador</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                void handleCopyCourierMessage(dispatchedAlert.order, dispatchedAlert.courier.name)
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-[#A7F3D0] text-xs font-bold text-[#065F46]"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>{copiedCourierMsg ? 'Copiado!' : 'Copiar'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDispatchedAlert(null)}
+              aria-label="Fechar aviso"
+              className="p-2 rounded-lg text-[#065F46] hover:bg-[#D1FAE5]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Stage Filter Pills */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
@@ -503,6 +767,32 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
                         {PAYMENT_LABELS[order.paymentMethod]}
                       </span>
                     </div>
+
+                    {order.deliveryType === 'delivery' && order.status !== 'cancelled' && (
+                      <div className="flex items-center justify-between text-[11px] pt-0.5">
+                        <span
+                          className={`inline-flex items-center gap-1 font-semibold ${
+                            order.courierName ? 'text-[#4A0E78]' : 'text-[#9E8CAB]'
+                          }`}
+                        >
+                          <Bike className="w-3 h-3" />
+                          <span>
+                            {order.courierName
+                              ? `Entregador: ${order.courierName}`
+                              : 'Sem entregador definido'}
+                          </span>
+                        </span>
+                        {order.courierName && (
+                          <span
+                            className={`font-bold ${
+                              order.courierNotifiedAt ? 'text-[#059669]' : 'text-[#B45309]'
+                            }`}
+                          >
+                            {order.courierNotifiedAt ? 'WhatsApp enviado' : 'Enviar WhatsApp'}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </button>
                 );
               })}
@@ -691,6 +981,109 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {/* Courier Identification & WhatsApp Dispatch */}
+                {selectedOrder.deliveryType === 'delivery' &&
+                  selectedOrder.status !== 'cancelled' && (
+                    <div className="p-4 rounded-2xl bg-[#F4EBF9]/70 border border-[#E4D5EC] space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Bike className="w-4 h-4 text-[#4A0E78]" />
+                          <span className="text-xs font-bold text-[#2E0B46]">
+                            Entregador Designado & Notificação WhatsApp
+                          </span>
+                        </div>
+                        {selectedOrder.courierName && (
+                          <span
+                            className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md self-start sm:self-auto ${
+                              selectedOrder.courierNotifiedAt
+                                ? 'bg-[#ECFDF5] text-[#065F46]'
+                                : 'bg-[#FFFBEB] text-[#B45309]'
+                            }`}
+                          >
+                            {selectedOrder.courierNotifiedAt
+                              ? 'WhatsApp encaminhado'
+                              : 'Aguardando envio no WhatsApp'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row gap-2.5">
+                        <select
+                          disabled={assigningCourierId}
+                          value={selectedOrder.courierId || ''}
+                          onChange={(e) =>
+                            void handleManualCourierChange(selectedOrder, e.target.value)
+                          }
+                          className="flex-1 h-10 px-3 rounded-xl border border-[#D8C2E6] bg-white text-xs sm:text-sm font-medium text-[#2E0B46]"
+                        >
+                          <option value="">
+                            {couriers.length === 0
+                              ? 'Nenhum entregador cadastrado (cadastre na aba Entregadores)'
+                              : 'Selecionar entregador manualmente...'}
+                          </option>
+                          {couriers
+                            .filter((c) => c.active)
+                            .map((c) => {
+                              const matchesHood = c.assignedNeighborhoods.some(
+                                (n) =>
+                                  n.trim().toLowerCase() ===
+                                  selectedOrder.neighborhood.trim().toLowerCase(),
+                              );
+                              return (
+                                <option key={c.id} value={c.id}>
+                                  {c.name} ({c.vehicle}) ·{' '}
+                                  {c.available ? 'Disponível' : 'Pausado'}
+                                  {matchesHood ? ' ★ Atende este bairro' : ''}
+                                </option>
+                              );
+                            })}
+                        </select>
+
+                        {selectedOrder.courierPhone && (
+                          <a
+                            href={buildCourierWhatsAppHref(
+                              selectedOrder,
+                              selectedOrder.courierPhone,
+                              settings.storeName,
+                              selectedOrder.courierName,
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => void markOrderCourierNotified(selectedOrder.id)}
+                            className="inline-flex items-center justify-center gap-1.5 px-4 h-10 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold whitespace-nowrap"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>Enviar Tudo p/ WhatsApp do Entregador</span>
+                          </a>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyCourierMessage(
+                              selectedOrder,
+                              selectedOrder.courierName,
+                            )
+                          }
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 h-10 rounded-xl bg-white border border-[#D8C2E6] text-xs font-bold text-[#4A0E78] hover:bg-[#FAF6FC] whitespace-nowrap"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>{copiedCourierMsg ? 'Copiado!' : 'Copiar Resumo'}</span>
+                        </button>
+                      </div>
+
+                      {selectedOrder.courierName && (
+                        <p className="text-[11px] text-[#5C4B68]">
+                          Entregador: <strong>{selectedOrder.courierName}</strong> · WhatsApp:{' '}
+                          <strong>{selectedOrder.courierPhone || 'não informado'}</strong>
+                          {selectedOrder.courierEmail
+                            ? ` · Acesso Área do Entregador: ${selectedOrder.courierEmail}`
+                            : ''}
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                 {/* Items List */}
                 <div className="space-y-2.5">

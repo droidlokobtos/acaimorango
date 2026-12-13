@@ -346,6 +346,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         promoCode: appliedPromo?.couponCode || '',
         status: 'pending',
         cancelReason: '',
+        courierId: '',
+        courierName: '',
+        courierPhone: '',
+        courierEmail: '',
+        courierNotifiedAt: '',
       });
 
       const message = buildWhatsAppOrderMessage({

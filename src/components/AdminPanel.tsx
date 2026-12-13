@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bike,
   Check,
   Compass,
   Database,
   Edit2,
+  ExternalLink,
   Lock,
   LogOut,
   MapPin,
@@ -12,6 +14,7 @@ import {
   Palette,
   Percent,
   Plus,
+  Power,
   Search,
   Settings,
   ShieldCheck,
@@ -37,13 +40,16 @@ import {
 } from '../lib/firebase.ts';
 import {
   deleteCategory,
+  deleteCourier,
   deleteDeliveryZone,
   deleteManager,
   deleteProduct,
   deletePromotion,
   deleteTopping,
   fetchManagers,
+  markOrderCourierNotified,
   saveCategory,
+  saveCourier,
   saveDeliveryZone,
   saveManager,
   saveProduct,
@@ -51,11 +57,14 @@ import {
   saveStoreSettings,
   saveTopping,
   seedCatalogToFirestore,
+  subscribeCouriersForAdmin,
   type CatalogSnapshotData,
 } from '../services/firestoreService.ts';
 import type {
   AdminRole,
   Category,
+  Courier,
+  CourierVehicle,
   DeliveryZone,
   DiscountType,
   ManagerUser,
@@ -85,10 +94,12 @@ interface AdminPanelProps {
   onRefreshCatalog: () => Promise<void>;
   onRefreshAccess?: () => Promise<void>;
   onBackToStore: () => void;
+  onOpenCourierArea?: () => void;
 }
 
 type AdminSection =
   | 'gestor'
+  | 'couriers'
   | 'city'
   | 'products'
   | 'categories'
@@ -107,6 +118,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onRefreshCatalog,
   onRefreshAccess,
   onBackToStore,
+  onOpenCourierArea,
 }) => {
   const [section, setSection] = useState<AdminSection>('gestor');
   const [emailInput, setEmailInput] = useState('');
@@ -159,6 +171,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isNewManager, setIsNewManager] = useState(false);
   const [managerFormError, setManagerFormError] = useState('');
 
+  // Couriers state
+  const [couriers, setCouriers] = useState<Courier[]>([]);
+  const [editingCourier, setEditingCourier] = useState<Courier | null>(null);
+  const [isNewCourier, setIsNewCourier] = useState(false);
+  const [courierExtraNeighborhoods, setCourierExtraNeighborhoods] = useState('');
+  const [courierFormError, setCourierFormError] = useState('');
+  const [globalDispatchBanner, setGlobalDispatchBanner] = useState<{
+    order: OrderRecord;
+    courier: Courier;
+    waHref: string;
+  } | null>(null);
+
   const loadManagers = async () => {
     if (!isAdmin) return;
     setLoadingManagers(true);
@@ -175,9 +199,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   useEffect(() => {
     if (isAdmin) {
       void loadManagers();
+      const unsubCouriers = subscribeCouriersForAdmin((list) => setCouriers(list));
+      return unsubCouriers;
     } else {
       setManagers([]);
+      setCouriers([]);
     }
+    return undefined;
   }, [isAdmin]);
 
   const notify = (msg: string) => {
@@ -563,6 +591,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <span>Publicar Cardápio Inicial no Banco</span>
             </button>
           )}
+          {onOpenCourierArea && (
+            <button
+              type="button"
+              onClick={onOpenCourierArea}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FAF6FC] border border-[#E4D5EC] text-xs font-bold text-[#4A0E78] hover:bg-[#F4EBF9]"
+            >
+              <Bike className="w-3.5 h-3.5 text-[#E11D48]" />
+              <span>Área do Entregador</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onBackToStore}
@@ -668,11 +706,56 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
+      {globalDispatchBanner && section !== 'gestor' && (
+        <div className="p-4 rounded-2xl bg-[#ECFDF5] border border-[#6EE7B7] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-[#065F46]">
+            <Bike className="w-4 h-4 shrink-0" />
+            <span>
+              Novo pedido <strong>#{globalDispatchBanner.order.orderCode}</strong> atribuído ao entregador{' '}
+              <strong>{globalDispatchBanner.courier.name}</strong>!
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {globalDispatchBanner.waHref && (
+              <a
+                href={globalDispatchBanner.waHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => void markOrderCourierNotified(globalDispatchBanner.order.id)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#16A34A] text-white text-xs font-bold"
+              >
+                <span>Enviar WhatsApp Entregador</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSection('gestor');
+                setGlobalDispatchBanner(null);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-white border border-[#A7F3D0] text-xs font-bold text-[#065F46]"
+            >
+              Ver no Gestor
+            </button>
+            <button
+              type="button"
+              onClick={() => setGlobalDispatchBanner(null)}
+              aria-label="Fechar alerta"
+              className="p-1 text-[#065F46]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Navigation Tabs */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
         {(
           [
             { id: 'gestor', label: 'Gestor de Pedidos (iFood)', icon: ShoppingBag },
+            { id: 'couriers', label: `Entregadores (${couriers.length})`, icon: Bike },
             { id: 'city', label: 'Cidade de Atuação (RS)', icon: Compass },
             { id: 'products', label: 'Produtos', icon: Package },
             { id: 'categories', label: 'Categorias', icon: Tag },
@@ -704,13 +787,252 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         })}
       </div>
 
-      {/* SECTION: IFOOD-STYLE ORDER MANAGER */}
-      {section === 'gestor' && (
+      {/* SECTION: IFOOD-STYLE ORDER MANAGER (kept mounted for live courier auto-dispatch) */}
+      <div className={section === 'gestor' ? 'block' : 'hidden'}>
         <OrderManagerIFood
           settings={catalog.settings}
           onRefreshCatalog={onRefreshCatalog}
           onOrdersCountChange={setLiveOrders}
+          onCourierDispatched={(alert) => setGlobalDispatchBanner(alert)}
         />
+      </div>
+
+      {/* SECTION: COURIERS (ENTREGADORES & DISPATCH) */}
+      {section === 'couriers' && (
+        <div className="space-y-5 max-w-5xl">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-lg font-bold text-[#2E0B46]">
+                Entregadores & Despacho Automático ({couriers.length})
+              </h2>
+              <p className="text-xs text-[#5C4B68] mt-0.5">
+                Cadastre sua equipe de entregadores. Ao chegar um novo pedido de entrega, o sistema identifica o melhor entregador disponível e gera a notificação completa para o WhatsApp dele.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+              {onOpenCourierArea && (
+                <button
+                  type="button"
+                  onClick={onOpenCourierArea}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-[#E4D5EC] bg-white text-xs font-bold text-[#4A0E78] hover:bg-[#FAF6FC]"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Abrir Área do Entregador</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setCourierFormError('');
+                  setIsNewCourier(true);
+                  setCourierExtraNeighborhoods('');
+                  setEditingCourier({
+                    id: `cour_${Date.now()}`,
+                    name: '',
+                    whatsappNumber: '',
+                    email: '',
+                    vehicle: 'Moto',
+                    plate: '',
+                    city: catalog.settings.city || '',
+                    assignedNeighborhoods: [],
+                    active: true,
+                    available: true,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#4A0E78] text-white text-xs font-bold hover:bg-[#5B1491]"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Adicionar Entregador</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Dispatch Automation Card */}
+          <div className="p-4 rounded-2xl bg-[#FAF6FC] border border-[#E4D5EC] space-y-3">
+            <p className="text-xs font-bold text-[#4A0E78]">
+              Automação de Identificação & WhatsApp do Entregador
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white border border-[#EFE6F2] cursor-pointer text-xs text-[#2E0B46]">
+                <input
+                  type="checkbox"
+                  checked={catalog.settings.autoAssignCourier}
+                  onChange={async (e) => {
+                    await saveStoreSettings({
+                      ...catalog.settings,
+                      autoAssignCourier: e.target.checked,
+                    });
+                    await onRefreshCatalog();
+                    notify(
+                      e.target.checked
+                        ? 'Identificação automática de entregador ativada!'
+                        : 'Identificação automática desativada.',
+                    );
+                  }}
+                  className="mt-0.5 accent-[#4A0E78]"
+                />
+                <span>
+                  <strong>Definir entregador automaticamente ao receber pedido</strong>
+                  <span className="block text-[11px] text-[#5C4B68] mt-0.5">
+                    Prioriza entregador disponível que atende o bairro/cidade do cliente e balanceia a fila de entregas.
+                  </span>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white border border-[#EFE6F2] cursor-pointer text-xs text-[#2E0B46]">
+                <input
+                  type="checkbox"
+                  checked={catalog.settings.autoOpenCourierWhatsApp}
+                  onChange={async (e) => {
+                    await saveStoreSettings({
+                      ...catalog.settings,
+                      autoOpenCourierWhatsApp: e.target.checked,
+                    });
+                    await onRefreshCatalog();
+                    notify(
+                      e.target.checked
+                        ? 'Abertura automática do WhatsApp do entregador ativada!'
+                        : 'Envio no WhatsApp do entregador configurado para clique no Gestor.',
+                    );
+                  }}
+                  className="mt-0.5 accent-[#16A34A]"
+                />
+                <span>
+                  <strong>Abrir WhatsApp do entregador automaticamente</strong>
+                  <span className="block text-[11px] text-[#5C4B68] mt-0.5">
+                    Tenta abrir a conversa com todas as informações do pedido assim que o entregador é definido (mantenha pop-ups liberados).
+                  </span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          {couriers.length === 0 ? (
+            <div className="bg-white border border-dashed border-[#D8C2E6] rounded-2xl p-8 text-center space-y-2">
+              <Bike className="w-8 h-8 text-[#4A0E78] mx-auto" />
+              <h3 className="font-display text-sm font-bold text-[#2E0B46]">
+                Nenhum entregador cadastrado
+              </h3>
+              <p className="text-xs text-[#5C4B68] max-w-md mx-auto">
+                Adicione os entregadores da loja com número de WhatsApp e bairros atendidos para ativar a distribuição automática.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {couriers.map((courier) => (
+                <div
+                  key={courier.id}
+                  className={`p-4 rounded-2xl bg-white border flex flex-col justify-between gap-3 ${
+                    courier.active ? 'border-[#EFE6F2]' : 'border-[#FECDD3] opacity-75'
+                  }`}
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="font-display text-sm font-bold text-[#2E0B46]">
+                            {courier.name}
+                          </h3>
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-[#F4EBF9] text-[#4A0E78]">
+                            {courier.vehicle}
+                            {courier.plate ? ` · ${courier.plate}` : ''}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#5C4B68] mt-1">
+                          WhatsApp: <strong>{courier.whatsappNumber}</strong>
+                        </p>
+                        {courier.email && (
+                          <p className="text-[11px] text-[#6E5B7B] truncate">
+                            Login Área do Entregador: {courier.email}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                            courier.active && courier.available
+                              ? 'bg-[#ECFDF5] text-[#065F46]'
+                              : !courier.active
+                                ? 'bg-[#FFF1F2] text-[#BE123C]'
+                                : 'bg-[#FFFBEB] text-[#B45309]'
+                          }`}
+                        >
+                          {!courier.active
+                            ? 'Desativado'
+                            : courier.available
+                              ? 'Disponível'
+                              : 'Pausado'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] text-[#5C4B68]">
+                      <span>
+                        Cidade base: <strong>{courier.city || 'Todas do RS'}</strong>
+                      </span>
+                      <span className="block mt-0.5">
+                        Bairros:{' '}
+                        {courier.assignedNeighborhoods.length > 0
+                          ? courier.assignedNeighborhoods.join(', ')
+                          : 'Todos os bairros'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-[#F4EBF9] flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await saveCourier({ ...courier, available: !courier.available }, false);
+                        notify(
+                          !courier.available
+                            ? `${courier.name} agora está disponível.`
+                            : `${courier.name} pausado para entregas.`,
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#4A0E78] hover:underline"
+                    >
+                      <Power className="w-3.5 h-3.5" />
+                      <span>{courier.available ? 'Pausar fila' : 'Colocar disponível'}</span>
+                    </button>
+
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCourierFormError('');
+                          setIsNewCourier(false);
+                          const knownZones = new Set(
+                            catalog.deliveryZones.map((z) => z.neighborhood.toLowerCase()),
+                          );
+                          const extras = courier.assignedNeighborhoods.filter(
+                            (n) => !knownZones.has(n.toLowerCase()),
+                          );
+                          setCourierExtraNeighborhoods(extras.join(', '));
+                          setEditingCourier(courier);
+                        }}
+                        className="text-xs font-bold text-[#4A0E78] hover:underline"
+                      >
+                        Editar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await deleteCourier(courier.id);
+                          notify(`Entregador ${courier.name} removido.`);
+                        }}
+                        className="text-xs font-bold text-[#E11D48] hover:underline"
+                      >
+                        Excluir
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       )}
 
       {/* SECTION: OPERATING CITY MODULE (RIO GRANDE DO SUL) */}
@@ -2012,7 +2334,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </label>
             </div>
 
-            <div className="pt-2 border-t border-[#EFE6F2]">
+            <div className="pt-2 border-t border-[#EFE6F2] space-y-2.5">
               <label className="flex items-start gap-2.5 text-xs font-semibold text-[#2E0B46] cursor-pointer">
                 <input
                   type="checkbox"
@@ -2030,6 +2352,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <span className="block font-normal text-[#5C4B68] mt-0.5">
                     Quando marcado, pedidos recusados ou cancelados no Gestor de Pedidos têm subtotal, entrega, desconto e total zerados automaticamente para R$ 0,00.
                   </span>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 text-xs font-semibold text-[#2E0B46] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settingsDraft.autoAssignCourier}
+                  onChange={(e) =>
+                    setSettingsDraft({
+                      ...settingsDraft,
+                      autoAssignCourier: e.target.checked,
+                    })
+                  }
+                  className="mt-0.5 accent-[#4A0E78]"
+                />
+                <span>
+                  Identificar e definir entregador automaticamente quando cair pedido de entrega
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 text-xs font-semibold text-[#2E0B46] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settingsDraft.autoOpenCourierWhatsApp}
+                  onChange={(e) =>
+                    setSettingsDraft({
+                      ...settingsDraft,
+                      autoOpenCourierWhatsApp: e.target.checked,
+                    })
+                  }
+                  className="mt-0.5 accent-[#16A34A]"
+                />
+                <span>
+                  Tentar abrir automaticamente o WhatsApp do entregador ao atribuir pedido
                 </span>
               </label>
             </div>
@@ -3187,6 +3543,262 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 className="px-5 h-10 rounded-xl bg-[#4A0E78] text-white text-xs font-bold disabled:opacity-50"
               >
                 {busyAction ? 'Salvando...' : 'Salvar Gerente'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {/* MODAL: COURIER EDITOR */}
+      {editingCourier && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setEditingCourier(null)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setCourierFormError('');
+              if (!editingCourier.name.trim()) {
+                setCourierFormError('Informe o nome do entregador.');
+                return;
+              }
+              if (editingCourier.whatsappNumber.replace(/\D/g, '').length < 8) {
+                setCourierFormError('Informe um número de WhatsApp válido com DDD.');
+                return;
+              }
+              const extraList = courierExtraNeighborhoods
+                .split(',')
+                .map((n) => n.trim())
+                .filter(Boolean);
+              const mergedNeighborhoods = Array.from(
+                new Set([...editingCourier.assignedNeighborhoods, ...extraList]),
+              );
+              setBusyAction(true);
+              try {
+                await saveCourier(
+                  {
+                    ...editingCourier,
+                    assignedNeighborhoods: mergedNeighborhoods,
+                  },
+                  isNewCourier,
+                );
+                setEditingCourier(null);
+                notify('Entregador salvo com sucesso!');
+              } catch {
+                setCourierFormError('Não foi possível salvar o entregador. Verifique os campos.');
+              } finally {
+                setBusyAction(false);
+              }
+            }}
+            className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+          >
+            <div className="px-6 py-4 border-b border-[#EFE6F2] flex items-center justify-between">
+              <h3 className="font-display text-lg font-bold text-[#2E0B46]">
+                {isNewCourier ? 'Adicionar Entregador' : 'Editar Entregador'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingCourier(null)}
+                className="p-2 rounded-lg hover:bg-[#FAF6FC]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4">
+              {courierFormError && (
+                <p className="text-xs font-medium text-[#BE123C] bg-[#FFF1F2] px-3 py-2 rounded-lg">
+                  {courierFormError}
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Nome completo *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingCourier.name}
+                    onChange={(e) =>
+                      setEditingCourier({ ...editingCourier, name: e.target.value })
+                    }
+                    placeholder="Nome do entregador"
+                    className="w-full h-10 px-3 rounded-xl border border-[#E4D5EC] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">
+                    WhatsApp com DDD * (ex: 5551999999999)
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={editingCourier.whatsappNumber}
+                    onChange={(e) =>
+                      setEditingCourier({
+                        ...editingCourier,
+                        whatsappNumber: e.target.value,
+                      })
+                    }
+                    placeholder="5551999999999"
+                    className="w-full h-10 px-3 rounded-xl border border-[#E4D5EC] text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold mb-1">
+                  E-mail para login na Área do Entregador (opcional)
+                </label>
+                <input
+                  type="email"
+                  value={editingCourier.email}
+                  onChange={(e) =>
+                    setEditingCourier({ ...editingCourier, email: e.target.value })
+                  }
+                  placeholder="entregador@gmail.com"
+                  className="w-full h-10 px-3 rounded-xl border border-[#E4D5EC] text-sm"
+                />
+                <p className="text-[11px] text-[#6E5B7B] mt-1">
+                  Com esse e-mail cadastrado, o entregador consegue acessar a Área do Entregador para ver rotas e confirmar entregas.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Veículo</label>
+                  <select
+                    value={editingCourier.vehicle}
+                    onChange={(e) =>
+                      setEditingCourier({
+                        ...editingCourier,
+                        vehicle: e.target.value as CourierVehicle,
+                      })
+                    }
+                    className="w-full h-10 px-2.5 rounded-xl border border-[#E4D5EC] bg-white text-sm"
+                  >
+                    <option value="Moto">Moto</option>
+                    <option value="Bicicleta">Bicicleta</option>
+                    <option value="Carro">Carro</option>
+                    <option value="Outro">Outro</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Placa</label>
+                  <input
+                    type="text"
+                    value={editingCourier.plate}
+                    onChange={(e) =>
+                      setEditingCourier({ ...editingCourier, plate: e.target.value })
+                    }
+                    placeholder="ABC-1234"
+                    className="w-full h-10 px-3 rounded-xl border border-[#E4D5EC] text-sm uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Cidade (RS)</label>
+                  <input
+                    type="text"
+                    value={editingCourier.city}
+                    onChange={(e) =>
+                      setEditingCourier({ ...editingCourier, city: e.target.value })
+                    }
+                    placeholder={catalog.settings.city || 'RS'}
+                    className="w-full h-10 px-3 rounded-xl border border-[#E4D5EC] text-sm"
+                  />
+                </div>
+              </div>
+
+              {catalog.deliveryZones.length > 0 && (
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold">
+                    Bairros prioritários (deixe desmarcado para atender todos)
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5 max-h-36 overflow-y-auto p-2.5 rounded-xl border border-[#EFE6F2] bg-[#FAF6FC]">
+                    {catalog.deliveryZones.map((z) => {
+                      const checked = editingCourier.assignedNeighborhoods.some(
+                        (n) => n.toLowerCase() === z.neighborhood.toLowerCase(),
+                      );
+                      return (
+                        <label
+                          key={z.id}
+                          className="flex items-center gap-2 text-xs text-[#2E0B46] cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              const next = checked
+                                ? editingCourier.assignedNeighborhoods.filter(
+                                    (n) => n.toLowerCase() !== z.neighborhood.toLowerCase(),
+                                  )
+                                : [...editingCourier.assignedNeighborhoods, z.neighborhood];
+                              setEditingCourier({
+                                ...editingCourier,
+                                assignedNeighborhoods: next,
+                              });
+                            }}
+                          />
+                          <span className="truncate">{z.neighborhood}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold mb-1">
+                  Outros bairros atendidos (separados por vírgula, opcional)
+                </label>
+                <input
+                  type="text"
+                  value={courierExtraNeighborhoods}
+                  onChange={(e) => setCourierExtraNeighborhoods(e.target.value)}
+                  placeholder="Ex: Centro, Vila Nova"
+                  className="w-full h-10 px-3 rounded-xl border border-[#E4D5EC] text-sm"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-5 pt-1">
+                <label className="flex items-center gap-2 text-xs sm:text-sm font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editingCourier.active}
+                    onChange={(e) =>
+                      setEditingCourier({ ...editingCourier, active: e.target.checked })
+                    }
+                  />
+                  Cadastro ativo
+                </label>
+                <label className="flex items-center gap-2 text-xs sm:text-sm font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editingCourier.available}
+                    onChange={(e) =>
+                      setEditingCourier({ ...editingCourier, available: e.target.checked })
+                    }
+                  />
+                  Disponível para receber entregas agora
+                </label>
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-[#EFE6F2] flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setEditingCourier(null)}
+                className="px-4 h-10 rounded-xl border border-[#E4D5EC] text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={busyAction}
+                className="px-5 h-10 rounded-xl bg-[#4A0E78] text-white text-xs font-bold disabled:opacity-50"
+              >
+                {busyAction ? 'Salvando...' : 'Salvar Entregador'}
               </button>
             </div>
           </form>

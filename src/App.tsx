@@ -3,6 +3,7 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import { AccountView } from './components/AccountView.tsx';
 import { AdminPanel } from './components/AdminPanel.tsx';
 import { CartDrawer } from './components/CartDrawer.tsx';
+import { CourierView } from './components/CourierView.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { HeaderNav } from './components/HeaderNav.tsx';
 import { ProductModal } from './components/ProductModal.tsx';
@@ -223,6 +224,17 @@ export default function App() {
               onRefreshCatalog={refreshCatalog}
               onRefreshAccess={refreshAdminAccess}
               onBackToStore={() => setActiveTab('home')}
+              onOpenCourierArea={() => setActiveTab('courier')}
+            />
+          ) : activeTab === 'courier' ? (
+            <CourierView
+              user={user}
+              isAdmin={isAdmin}
+              adminRole={adminRole}
+              settings={catalog.settings}
+              onRefreshAccess={refreshAdminAccess}
+              onBackToStore={() => setActiveTab('home')}
+              onOpenAdmin={() => setActiveTab('admin')}
             />
           ) : activeTab === 'account' ? (
             <AccountView
@@ -234,6 +246,7 @@ export default function App() {
               deliveryZones={catalog.deliveryZones}
               onProfileSaved={(p) => setSavedProfile(p)}
               onOpenAdmin={() => setActiveTab('admin')}
+              onOpenCourierArea={() => setActiveTab('courier')}
             />
           ) : activeTab === 'promotions' ? (
             <PromotionsView
@@ -280,13 +293,22 @@ export default function App() {
               © {new Date().getFullYear()} {catalog.settings.storeName} ·{' '}
               {catalog.settings.footerText}
             </p>
-            <button
-              type="button"
-              onClick={() => setActiveTab('admin')}
-              className="font-semibold hover:text-[#4A0E78]"
-            >
-              Gestor de Pedidos & Admin
-            </button>
+            <div className="flex items-center gap-5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('courier')}
+                className="font-semibold hover:text-[#4A0E78]"
+              >
+                Área do Entregador
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('admin')}
+                className="font-semibold hover:text-[#4A0E78]"
+              >
+                Gestor de Pedidos & Admin
+              </button>
+            </div>
           </div>
         </footer>
 

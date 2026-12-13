@@ -136,4 +136,27 @@ export const dirtyDozenPayloads = [
     payload: { stockQuantity: 4, basePrice: 0 },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    name: 'Non-Admin Courier List Scraping',
+    operation: 'list',
+    path: '/couriers',
+    auth: { uid: 'customer_1', email: 'customer@example.com', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'Self-Assigned Courier Registration',
+    operation: 'create',
+    path: '/couriers/cour_1',
+    auth: { uid: 'courier_1', email: 'entregador@example.com', email_verified: true },
+    payload: { name: 'Hacker', whatsappNumber: '5551999999999', email: 'entregador@example.com', active: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'Courier Financial Tampering on Assigned Order',
+    operation: 'update',
+    path: '/orders/order_assigned_1',
+    auth: { uid: 'courier_1', email: 'entregador@example.com', email_verified: true },
+    payload: { status: 'delivering', total: 0 },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

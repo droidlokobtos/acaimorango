@@ -41,6 +41,8 @@ export interface StoreSettings {
   allowPickup: boolean;
   isOpen: boolean;
   clearCancelledOrderValues: boolean;
+  autoAssignCourier: boolean;
+  autoOpenCourierWhatsApp: boolean;
 }
 
 export interface Category {
@@ -161,6 +163,11 @@ export interface OrderRecord {
   promoCode: string;
   status: OrderStatus;
   cancelReason: string;
+  courierId?: string;
+  courierName?: string;
+  courierPhone?: string;
+  courierEmail?: string;
+  courierNotifiedAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -198,4 +205,21 @@ export interface AdminAccessInfo {
   managerName?: string | null;
 }
 
-export type AppTab = 'home' | 'menu' | 'promotions' | 'cart' | 'account' | 'admin';
+export type CourierVehicle = 'Moto' | 'Bicicleta' | 'Carro' | 'Outro';
+
+export interface Courier {
+  id: string;
+  name: string;
+  whatsappNumber: string;
+  email: string;
+  vehicle: CourierVehicle;
+  plate: string;
+  city: string;
+  assignedNeighborhoods: string[];
+  active: boolean;
+  available: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type AppTab = 'home' | 'menu' | 'promotions' | 'cart' | 'account' | 'admin' | 'courier';

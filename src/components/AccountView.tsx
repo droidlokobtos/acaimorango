@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { LogOut, MapPin, Package, ShieldCheck, User as UserIcon } from 'lucide-react';
+import { Bike, LogOut, MapPin, Package, ShieldCheck, User as UserIcon } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { logOut, signInWithGoogle } from '../lib/firebase.ts';
 import { fetchOrdersForCustomer, saveUserProfile } from '../services/firestoreService.ts';
@@ -21,6 +21,7 @@ interface AccountViewProps {
   deliveryZones: DeliveryZone[];
   onProfileSaved: (profile: UserProfile) => void;
   onOpenAdmin: () => void;
+  onOpenCourierArea: () => void;
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -40,6 +41,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
   deliveryZones,
   onProfileSaved,
   onOpenAdmin,
+  onOpenCourierArea,
 }) => {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
@@ -152,14 +154,24 @@ export const AccountView: React.FC<AccountViewProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenAdmin}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#E4D5EC] bg-white text-sm font-semibold text-[#4A0E78] hover:bg-[#FAF6FC] transition-colors self-start"
-        >
-          <ShieldCheck className="w-4 h-4 text-[#E11D48]" />
-          <span>Painel Admin & Gestor</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <button
+            type="button"
+            onClick={onOpenCourierArea}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#E4D5EC] bg-white text-sm font-semibold text-[#4A0E78] hover:bg-[#FAF6FC] transition-colors"
+          >
+            <Bike className="w-4 h-4 text-[#E11D48]" />
+            <span>Área do Entregador</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenAdmin}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#E4D5EC] bg-white text-sm font-semibold text-[#4A0E78] hover:bg-[#FAF6FC] transition-colors"
+          >
+            <ShieldCheck className="w-4 h-4 text-[#E11D48]" />
+            <span>Painel Admin & Gestor</span>
+          </button>
+        </div>
       </div>
 
       {!user ? (

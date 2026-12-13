@@ -39,6 +39,8 @@
         "allowPickup": { "type": "boolean" },
         "isOpen": { "type": "boolean" },
         "clearCancelledOrderValues": { "type": "boolean" },
+        "autoAssignCourier": { "type": "boolean" },
+        "autoOpenCourierWhatsApp": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -76,6 +78,8 @@
         "allowPickup",
         "isOpen",
         "clearCancelledOrderValues",
+        "autoAssignCourier",
+        "autoOpenCourierWhatsApp",
         "updatedAt"
       ]
     },
@@ -228,6 +232,11 @@
         "promoCode": { "type": "string", "maxLength": 40 },
         "status": { "type": "string", "enum": ["pending", "preparing", "delivering", "completed", "cancelled"] },
         "cancelReason": { "type": "string", "maxLength": 200 },
+        "courierId": { "type": "string", "maxLength": 128 },
+        "courierName": { "type": "string", "maxLength": 120 },
+        "courierPhone": { "type": "string", "maxLength": 30 },
+        "courierEmail": { "type": "string", "maxLength": 160 },
+        "courierNotifiedAt": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -256,6 +265,11 @@
         "promoCode",
         "status",
         "cancelReason",
+        "courierId",
+        "courierName",
+        "courierPhone",
+        "courierEmail",
+        "courierNotifiedAt",
         "createdAt",
         "updatedAt"
       ]
@@ -305,6 +319,37 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "name", "roleLabel", "active", "addedByEmail", "createdAt", "updatedAt"]
+    },
+    "Courier": {
+      "title": "Courier",
+      "description": "Registered delivery courier in Rio Grande do Sul with WhatsApp dispatch and route area.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "whatsappNumber": { "type": "string", "minLength": 5, "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "vehicle": { "type": "string", "enum": ["Moto", "Bicicleta", "Carro", "Outro"] },
+        "plate": { "type": "string", "maxLength": 20 },
+        "city": { "type": "string", "maxLength": 100 },
+        "assignedNeighborhoods": { "type": "array" },
+        "active": { "type": "boolean" },
+        "available": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name",
+        "whatsappNumber",
+        "email",
+        "vehicle",
+        "plate",
+        "city",
+        "assignedNeighborhoods",
+        "active",
+        "available",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -347,6 +392,10 @@
     "/managers/{managerId}": {
       "schema": { "$ref": "#/entities/ManagerUser" },
       "description": "Store managers allowlist keyed by normalized email with full admin access."
+    },
+    "/couriers/{courierId}": {
+      "schema": { "$ref": "#/entities/Courier" },
+      "description": "Store delivery couriers allowlist and WhatsApp dispatch configuration."
     }
   }
 }

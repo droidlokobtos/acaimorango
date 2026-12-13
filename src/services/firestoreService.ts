@@ -11,6 +11,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
   type Unsubscribe,
@@ -27,6 +28,8 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import type {
   AdminAccessInfo,
   Category,
+  Courier,
+  CourierVehicle,
   DeliveryZone,
   ManagerUser,
   OrderRecord,
@@ -37,6 +40,7 @@ import type {
   Topping,
   UserProfile,
 } from '../types/index.ts';
+import { normalizePhoneForWhatsApp } from '../utils/format.ts';
 
 export interface CatalogSnapshotData {
   settings: StoreSettings;
@@ -61,6 +65,8 @@ function mergeSettingsWithDefaults(raw: Partial<StoreSettings> | undefined): Sto
         ? raw.acceptedPaymentMethods
         : DEFAULT_STORE_SETTINGS.acceptedPaymentMethods,
     clearCancelledOrderValues: Boolean(raw.clearCancelledOrderValues ?? false),
+    autoAssignCourier: raw.autoAssignCourier !== undefined ? Boolean(raw.autoAssignCourier) : true,
+    autoOpenCourierWhatsApp: Boolean(raw.autoOpenCourierWhatsApp ?? false),
   };
 }
 
@@ -179,6 +185,8 @@ function serializeStoreSettings(settings: StoreSettings) {
     allowPickup: Boolean(settings.allowPickup),
     isOpen: Boolean(settings.isOpen),
     clearCancelledOrderValues: Boolean(settings.clearCancelledOrderValues),
+    autoAssignCourier: Boolean(settings.autoAssignCourier),
+    autoOpenCourierWhatsApp: Boolean(settings.autoOpenCourierWhatsApp),
     updatedAt: serverTimestamp(),
   };
 }
@@ -548,6 +556,11 @@ export async function createOrder(
         promoCode: order.promoCode.trim().slice(0, 40),
         status: 'pending',
         cancelReason: '',
+        courierId: (order.courierId || '').trim().slice(0, 128),
+        courierName: (order.courierName || '').trim().slice(0, 120),
+        courierPhone: (order.courierPhone || '').trim().slice(0, 30),
+        courierEmail: (order.courierEmail || '').trim().toLowerCase().slice(0, 160),
+        courierNotifiedAt: (order.courierNotifiedAt || '').trim().slice(0, 40),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -562,11 +575,23 @@ export async function createOrder(
   }
 }
 
+function mapOrderRecord(id: string, raw: Partial<Omit<OrderRecord, 'id'>>): OrderRecord {
+  return {
+    id,
+    ...(raw as Omit<OrderRecord, 'id'>),
+    courierId: typeof raw.courierId === 'string' ? raw.courierId : '',
+    courierName: typeof raw.courierName === 'string' ? raw.courierName : '',
+    courierPhone: typeof raw.courierPhone === 'string' ? raw.courierPhone : '',
+    courierEmail: typeof raw.courierEmail === 'string' ? raw.courierEmail : '',
+    courierNotifiedAt: typeof raw.courierNotifiedAt === 'string' ? raw.courierNotifiedAt : '',
+  };
+}
+
 export async function fetchAllOrdersForAdmin(): Promise<OrderRecord[]> {
   const path = 'orders';
   try {
     const snap = await getDocs(query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(100)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }));
+    return snap.docs.map((d) => mapOrderRecord(d.id, d.data() as Partial<Omit<OrderRecord, 'id'>>));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -580,7 +605,9 @@ export function subscribeOrdersForAdmin(
   return onSnapshot(
     q,
     (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }));
+      const list = snap.docs.map((d) =>
+        mapOrderRecord(d.id, d.data() as Partial<Omit<OrderRecord, 'id'>>),
+      );
       onData(list);
     },
     (error) => {
@@ -596,7 +623,9 @@ export async function fetchOrdersForCustomer(uid: string): Promise<OrderRecord[]
     const snap = await getDocs(
       query(collection(db, 'orders'), where('customerUid', '==', uid), limit(30)),
     );
-    const items = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }));
+    const items = snap.docs.map((d) =>
+      mapOrderRecord(d.id, d.data() as Partial<Omit<OrderRecord, 'id'>>),
+    );
     return items.sort((a, b) => {
       const aTime = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
       const bTime = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
@@ -663,6 +692,11 @@ export async function updateOrderStatus(
       const updatePayload: Record<string, unknown> = {
         status,
         cancelReason: cancelReason.trim().slice(0, 200),
+        courierId: (existingOrder.courierId ?? '').slice(0, 128),
+        courierName: (existingOrder.courierName ?? '').slice(0, 120),
+        courierPhone: (existingOrder.courierPhone ?? '').slice(0, 30),
+        courierEmail: (existingOrder.courierEmail ?? '').trim().toLowerCase().slice(0, 160),
+        courierNotifiedAt: (existingOrder.courierNotifiedAt ?? '').slice(0, 40),
         updatedAt: serverTimestamp(),
       };
 
@@ -854,5 +888,328 @@ export async function saveUserProfile(profile: UserProfile): Promise<void> {
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+function mapCourierDoc(id: string, raw: Partial<Omit<Courier, 'id'>>): Courier {
+  const validVehicles: CourierVehicle[] = ['Moto', 'Bicicleta', 'Carro', 'Outro'];
+  const vehicle = validVehicles.includes(raw.vehicle as CourierVehicle)
+    ? (raw.vehicle as CourierVehicle)
+    : 'Moto';
+  return {
+    id,
+    name: raw.name || '',
+    whatsappNumber: raw.whatsappNumber || '',
+    email: (raw.email || '').trim().toLowerCase(),
+    vehicle,
+    plate: raw.plate || '',
+    city: raw.city || '',
+    assignedNeighborhoods: Array.isArray(raw.assignedNeighborhoods)
+      ? raw.assignedNeighborhoods.filter((n): n is string => typeof n === 'string')
+      : [],
+    active: Boolean(raw.active ?? true),
+    available: Boolean(raw.available ?? true),
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+  };
+}
+
+export async function fetchCouriers(): Promise<Courier[]> {
+  const path = 'couriers';
+  try {
+    const snap = await getDocs(query(collection(db, 'couriers'), limit(100)));
+    const items = snap.docs.map((d) =>
+      mapCourierDoc(d.id, d.data() as Partial<Omit<Courier, 'id'>>),
+    );
+    return items.sort((a, b) => a.name.localeCompare(b.name));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeCouriersForAdmin(
+  onData: (couriers: Courier[]) => void,
+  onErr?: (err: unknown) => void,
+): Unsubscribe {
+  const q = query(collection(db, 'couriers'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => mapCourierDoc(d.id, d.data() as Partial<Omit<Courier, 'id'>>))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      onData(items);
+    },
+    (error) => {
+      if (onErr) onErr(error);
+      else handleFirestoreError(error, OperationType.LIST, 'couriers');
+    },
+  );
+}
+
+export async function saveCourier(courier: Courier, isNew: boolean): Promise<string> {
+  const courierId = courier.id || `cour_${Date.now()}`;
+  const path = `couriers/${courierId}`;
+  try {
+    const docRef = doc(db, 'couriers', courierId);
+    let createdAt: unknown = serverTimestamp();
+    if (!isNew) {
+      const existingSnap = await getDoc(docRef);
+      if (existingSnap.exists()) {
+        createdAt = existingSnap.data().createdAt;
+      }
+    }
+    const neighborhoods = Array.from(
+      new Set(
+        (courier.assignedNeighborhoods || [])
+          .map((n) => n.trim().slice(0, 120))
+          .filter(Boolean),
+      ),
+    ).slice(0, 100);
+
+    await setDoc(docRef, {
+      name: courier.name.trim().slice(0, 120),
+      whatsappNumber: courier.whatsappNumber.trim().slice(0, 30),
+      email: courier.email.trim().toLowerCase().slice(0, 160),
+      vehicle: courier.vehicle || 'Moto',
+      plate: courier.plate.trim().toUpperCase().slice(0, 20),
+      city: courier.city.trim().slice(0, 100),
+      assignedNeighborhoods: neighborhoods,
+      active: Boolean(courier.active),
+      available: Boolean(courier.available),
+      createdAt,
+      updatedAt: serverTimestamp(),
+    });
+    return courierId;
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCourier(courierId: string): Promise<void> {
+  const path = `couriers/${courierId}`;
+  try {
+    await deleteDoc(doc(db, 'couriers', courierId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function findBestAvailableCourier(
+  order: OrderRecord,
+  couriers: Courier[],
+  allOrders: OrderRecord[],
+): Courier | null {
+  const activeAvailable = couriers.filter((c) => c.active && c.available);
+  if (activeAvailable.length === 0) return null;
+
+  const withWhatsApp = activeAvailable.filter(
+    (c) => normalizePhoneForWhatsApp(c.whatsappNumber).length >= 10,
+  );
+  const candidates = withWhatsApp.length > 0 ? withWhatsApp : activeAvailable;
+
+  const activeOrderCountByCourier = new Map<string, number>();
+  for (const o of allOrders) {
+    if (
+      o.courierId &&
+      (o.status === 'pending' || o.status === 'preparing' || o.status === 'delivering')
+    ) {
+      activeOrderCountByCourier.set(
+        o.courierId,
+        (activeOrderCountByCourier.get(o.courierId) ?? 0) + 1,
+      );
+    }
+  }
+
+  const orderNeighborhood = (order.neighborhood || '').trim().toLowerCase();
+  const orderCity = (order.city || '').trim().toLowerCase();
+
+  let bestCourier: Courier | null = null;
+  let bestScore = -Infinity;
+
+  for (const c of candidates) {
+    let score = 0;
+    const courierNeighborhoods = (c.assignedNeighborhoods || []).map((n) =>
+      n.trim().toLowerCase(),
+    );
+    if (orderNeighborhood && courierNeighborhoods.includes(orderNeighborhood)) {
+      score += 100;
+    } else if (courierNeighborhoods.length === 0) {
+      // General courier serving all neighborhoods
+      score += 15;
+    }
+
+    const courierCity = (c.city || '').trim().toLowerCase();
+    if (orderCity && courierCity && courierCity === orderCity) {
+      score += 30;
+    } else if (!courierCity) {
+      score += 5;
+    }
+
+    const activeLoads = activeOrderCountByCourier.get(c.id) ?? 0;
+    score -= activeLoads * 5;
+
+    if (
+      score > bestScore ||
+      (score === bestScore && bestCourier && c.name.localeCompare(bestCourier.name) < 0)
+    ) {
+      bestScore = score;
+      bestCourier = c;
+    }
+  }
+
+  return bestCourier;
+}
+
+export async function assignCourierToOrder(
+  orderId: string,
+  courier: Courier | null,
+  markNotified = false,
+): Promise<void> {
+  const path = `orders/${orderId}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'orders', orderId);
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) return;
+
+      tx.update(orderRef, {
+        courierId: courier ? courier.id.slice(0, 128) : '',
+        courierName: courier ? courier.name.trim().slice(0, 120) : '',
+        courierPhone: courier ? courier.whatsappNumber.trim().slice(0, 30) : '',
+        courierEmail: courier ? courier.email.trim().toLowerCase().slice(0, 160) : '',
+        courierNotifiedAt: courier && markNotified ? new Date().toISOString().slice(0, 40) : '',
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function markOrderCourierNotified(orderId: string): Promise<void> {
+  const path = `orders/${orderId}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'orders', orderId);
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) return;
+      const existing = orderSnap.data() as Partial<OrderRecord>;
+
+      tx.update(orderRef, {
+        courierId: (existing.courierId ?? '').slice(0, 128),
+        courierName: (existing.courierName ?? '').slice(0, 120),
+        courierPhone: (existing.courierPhone ?? '').slice(0, 30),
+        courierEmail: (existing.courierEmail ?? '').trim().toLowerCase().slice(0, 160),
+        courierNotifiedAt: new Date().toISOString().slice(0, 40),
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchCourierByEmail(email: string): Promise<Courier | null> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return null;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'couriers'), where('email', '==', normalized), limit(5)),
+    );
+    if (snap.empty) return null;
+    const docs = snap.docs.map((d) =>
+      mapCourierDoc(d.id, d.data() as Partial<Omit<Courier, 'id'>>),
+    );
+    return docs.find((c) => c.active) || docs[0];
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeCourierByEmail(
+  email: string,
+  onData: (courier: Courier | null) => void,
+  onErr?: (err: unknown) => void,
+): Unsubscribe {
+  const normalized = email.trim().toLowerCase();
+  const q = query(collection(db, 'couriers'), where('email', '==', normalized), limit(5));
+  return onSnapshot(
+    q,
+    (snap) => {
+      if (snap.empty) {
+        onData(null);
+        return;
+      }
+      const docs = snap.docs.map((d) =>
+        mapCourierDoc(d.id, d.data() as Partial<Omit<Courier, 'id'>>),
+      );
+      onData(docs.find((c) => c.active) || docs[0]);
+    },
+    (error) => {
+      if (onErr) onErr(error);
+      else handleFirestoreError(error, OperationType.LIST, 'couriers');
+    },
+  );
+}
+
+export async function updateCourierAvailability(
+  courierId: string,
+  available: boolean,
+): Promise<void> {
+  const path = `couriers/${courierId}`;
+  try {
+    await updateDoc(doc(db, 'couriers', courierId), {
+      available: Boolean(available),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeOrdersForCourier(
+  courierEmail: string,
+  onData: (orders: OrderRecord[]) => void,
+  onErr?: (err: unknown) => void,
+): Unsubscribe {
+  const normalized = courierEmail.trim().toLowerCase();
+  const q = query(
+    collection(db, 'orders'),
+    where('courierEmail', '==', normalized),
+    limit(100),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) =>
+        mapOrderRecord(d.id, d.data() as Partial<Omit<OrderRecord, 'id'>>),
+      );
+      items.sort((a, b) => {
+        const aTime = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+        const bTime = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+        return bTime - aTime;
+      });
+      onData(items);
+    },
+    (error) => {
+      if (onErr) onErr(error);
+      else handleFirestoreError(error, OperationType.LIST, 'orders');
+    },
+  );
+}
+
+export async function advanceOrderStatusByCourier(
+  orderId: string,
+  nextStatus: 'delivering' | 'completed',
+): Promise<void> {
+  const path = `orders/${orderId}`;
+  try {
+    await updateDoc(doc(db, 'orders', orderId), {
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }

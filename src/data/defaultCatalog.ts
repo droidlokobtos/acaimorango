@@ -107,6 +107,8 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   allowPickup: true,
   isOpen: true,
   clearCancelledOrderValues: false,
+  autoAssignCourier: true,
+  autoOpenCourierWhatsApp: false,
 };
 
 export const DEFAULT_CATEGORIES: Category[] = [
