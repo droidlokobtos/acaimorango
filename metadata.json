@@ -1,0 +1,8 @@
+{
+  "name": "Açaí da Morango — Delivery de Açaí",
+  "description": "Web app completo de delivery especializado exclusivamente em açaí no Rio Grande do Sul, com personalização total e envio direto para o WhatsApp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

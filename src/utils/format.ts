@@ -1,0 +1,278 @@
+import type {
+  CartItem,
+  DeliveryType,
+  PaymentMethod,
+  Product,
+  ProductSize,
+  Promotion,
+  Topping,
+} from '../types/index.ts';
+
+export function formatCurrency(value: number): string {
+  return value.toLocaleString('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  });
+}
+
+export function sanitizeImageUrl(url: string | null | undefined, fallback: string): string {
+  if (!url) return fallback;
+  const trimmed = url.trim();
+  if (trimmed.startsWith('/src/assets/')) return trimmed;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[a-zA-Z0-9+/=]+$/.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return trimmed;
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
+}
+
+export function sanitizeHexColor(color: string | null | undefined, fallback: string): string {
+  if (!color) return fallback;
+  const trimmed = color.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed : fallback;
+}
+
+export function isValidRioGrandeDoSulCEP(cep: string): boolean {
+  const digits = cep.replace(/\D/g, '');
+  // Rio Grande do Sul CEPs range strictly from 90000-000 to 99999-999
+  return /^9\d{7}$/.test(digits);
+}
+
+export function formatCEP(cep: string): string {
+  const digits = cep.replace(/\D/g, '').slice(0, 8);
+  if (digits.length <= 5) return digits;
+  return `${digits.slice(0, 5)}-${digits.slice(5)}`;
+}
+
+export async function compressImageToDataUrl(
+  file: File,
+  maxWidth = 900,
+  quality = 0.78,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Falha ao ler imagem.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Arquivo de imagem inválido.'));
+      img.onload = () => {
+        const scale = Math.min(1, maxWidth / img.width);
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas não disponível.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        if (dataUrl.length > 140000) {
+          resolve(canvas.toDataURL('image/jpeg', 0.55));
+        } else {
+          resolve(dataUrl);
+        }
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function getEffectiveBasePrice(product: Product): number {
+  if (product.promoPrice !== null && product.promoPrice >= 0 && product.promoPrice < product.basePrice) {
+    return product.promoPrice;
+  }
+  return product.basePrice;
+}
+
+export function calculateExtraToppingsCost(
+  freeToppings: Topping[],
+  premiumToppings: Topping[],
+  freeLimit: number,
+): number {
+  let extraCost = 0;
+
+  if (freeToppings.length > freeLimit) {
+    const paidOverflow = freeToppings.slice(freeLimit);
+    for (const topping of paidOverflow) {
+      extraCost += topping.extraPrice;
+    }
+  }
+
+  for (const prem of premiumToppings) {
+    extraCost += prem.extraPrice;
+  }
+
+  return Number(extraCost.toFixed(2));
+}
+
+export function calculateCustomizedUnitPrice(
+  product: Product,
+  size: ProductSize,
+  freeToppings: Topping[],
+  premiumToppings: Topping[],
+): number {
+  const base = getEffectiveBasePrice(product);
+  const sizeDelta = size?.priceDelta ?? 0;
+  const toppingsExtra = calculateExtraToppingsCost(
+    freeToppings,
+    premiumToppings,
+    product.freeToppingsLimit,
+  );
+  return Number((base + sizeDelta + toppingsExtra).toFixed(2));
+}
+
+export function calculatePromoDiscount(
+  subtotal: number,
+  appliedPromotion: Promotion | null,
+): number {
+  if (!appliedPromotion || !appliedPromotion.active) return 0;
+  if (appliedPromotion.expiresAt) {
+    const today = new Date().toISOString().slice(0, 10);
+    if (appliedPromotion.expiresAt < today) return 0;
+  }
+  if (appliedPromotion.discountType === 'percentage') {
+    return Number(((subtotal * appliedPromotion.discountValue) / 100).toFixed(2));
+  }
+  if (appliedPromotion.discountType === 'fixed') {
+    return Math.min(subtotal, Number(appliedPromotion.discountValue.toFixed(2)));
+  }
+  return 0;
+}
+
+export function normalizePhoneForWhatsApp(rawPhone: string): string {
+  const digits = rawPhone.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('55') && digits.length >= 12) return digits;
+  if (digits.length === 10 || digits.length === 11) return `55${digits}`;
+  return digits;
+}
+
+export const PAYMENT_LABELS: Record<PaymentMethod, string> = {
+  pix: 'PIX',
+  cash: 'Dinheiro',
+  debit: 'Cartão de débito',
+  credit: 'Cartão de crédito',
+};
+
+export interface WhatsAppMessageParams {
+  orderCode: string;
+  storeName: string;
+  customerName: string;
+  customerPhone: string;
+  deliveryType: DeliveryType;
+  cep: string;
+  street: string;
+  number: string;
+  neighborhood: string;
+  city: string;
+  complement: string;
+  reference: string;
+  paymentMethod: PaymentMethod;
+  needsChange: boolean;
+  changeFor: number;
+  items: CartItem[];
+  subtotal: number;
+  deliveryFee: number;
+  discount: number;
+  total: number;
+  promoCode: string;
+  neighborhoodOutsideZone: boolean;
+}
+
+export function buildWhatsAppOrderMessage(params: WhatsAppMessageParams): string {
+  const lines: string[] = [];
+  const titleName = (params.storeName || 'AÇAÍ DA MORANGO').toUpperCase();
+
+  lines.push(`🥤 NOVO PEDIDO #${params.orderCode} — ${titleName}`);
+  lines.push('');
+  lines.push(`👤 Cliente: ${params.customerName}`);
+  lines.push(`📞 Telefone: ${params.customerPhone}`);
+  lines.push('');
+  lines.push('📦 ITENS DO PEDIDO');
+  lines.push('');
+
+  for (const item of params.items) {
+    const lineTotal = item.unitPrice * item.quantity;
+    lines.push(
+      `${item.quantity}x ${item.product.name} (${item.selectedSize.label}) — ${formatCurrency(lineTotal)}`,
+    );
+    for (const t of item.selectedFreeToppings) {
+      lines.push(`- ${t.name}`);
+    }
+    for (const p of item.selectedPremiumToppings) {
+      lines.push(`- ${p.name} (Adicional)`);
+    }
+    if (item.notes.trim()) {
+      lines.push(`Obs: ${item.notes.trim()}`);
+    }
+    lines.push('');
+  }
+
+  if (params.deliveryType === 'pickup') {
+    lines.push('🏪 MODALIDADE: RETIRADA NO ESTABELECIMENTO (RS)');
+  } else {
+    lines.push('📍 ENDEREÇO DE ENTREGA (RIO GRANDE DO SUL)');
+    lines.push(`Rua: ${params.street}`);
+    lines.push(`Número: ${params.number}`);
+    lines.push(`Bairro: ${params.neighborhood}`);
+    lines.push(`Cidade/UF: ${params.city} - RS`);
+    if (params.cep.trim()) lines.push(`CEP: ${params.cep}`);
+    if (params.complement.trim()) lines.push(`Complemento: ${params.complement}`);
+    if (params.reference.trim()) lines.push(`Referência: ${params.reference}`);
+  }
+
+  lines.push('');
+  lines.push('💳 PAGAMENTO');
+  lines.push(`Forma de pagamento: ${PAYMENT_LABELS[params.paymentMethod]}`);
+  if (params.paymentMethod === 'cash') {
+    lines.push(
+      params.needsChange && params.changeFor > 0
+        ? `Troco: Para ${formatCurrency(params.changeFor)}`
+        : 'Troco: Não precisa',
+    );
+  }
+
+  lines.push('');
+  lines.push('---');
+  lines.push(`Subtotal: ${formatCurrency(params.subtotal)}`);
+  if (params.deliveryType === 'pickup') {
+    lines.push('Entrega: Retirada (R$ 0,00)');
+  } else if (params.neighborhoodOutsideZone) {
+    lines.push('Entrega: A consultar disponibilidade/taxa pelo WhatsApp');
+  } else {
+    lines.push(`Entrega: ${formatCurrency(params.deliveryFee)}`);
+  }
+  if (params.discount > 0) {
+    lines.push(
+      `Desconto${params.promoCode ? ` (${params.promoCode})` : ''}: -${formatCurrency(params.discount)}`,
+    );
+  }
+  lines.push(`TOTAL: ${formatCurrency(params.total)}`);
+  lines.push('');
+  lines.push(`Obrigado por escolher o ${titleName}! 💜`);
+
+  return lines.join('\n');
+}
+
+export function slugify(text: string): string {
+  return (
+    text
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 75) || 'categoria'
+  );
+}

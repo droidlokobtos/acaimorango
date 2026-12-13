@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --color-acai-950: #1E072E;
+  --color-acai-900: #2E0B46;
+  --color-acai-800: #4A0E78;
+  --color-acai-700: #5B1491;
+  --color-acai-600: #7320B5;
+  --color-acai-100: #F4EBF9;
+  --color-acai-50: #FAF6FC;
+
+  --color-morango-600: #BE123C;
+  --color-morango-500: #E11D48;
+  --color-morango-400: #F43F5E;
+  --color-morango-50: #FFF1F2;
+
+  --color-creme-100: #FBF6F0;
+  --color-creme-200: #F3E9DC;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #ifood-print-receipt,
+  #ifood-print-receipt * {
+    visibility: visible;
+  }
+  #ifood-print-receipt {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 80mm;
+    padding: 8px;
+    background: #ffffff;
+    color: #000000;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

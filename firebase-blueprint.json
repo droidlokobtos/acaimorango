@@ -1,0 +1,346 @@
+{
+  "entities": {
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Fully editable storefront identity, theme, copy, payment options, and RS coverage configuration.",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "storeTagline": { "type": "string", "maxLength": 160 },
+        "logoUrl": { "type": "string", "maxLength": 150000 },
+        "heroBannerUrl": { "type": "string", "maxLength": 150000 },
+        "heroTitle": { "type": "string", "maxLength": 160 },
+        "heroSubtitle": { "type": "string", "maxLength": 400 },
+        "heroPrimaryCta": { "type": "string", "maxLength": 60 },
+        "heroSecondaryCta": { "type": "string", "maxLength": 60 },
+        "primaryColor": { "type": "string", "maxLength": 20 },
+        "darkColor": { "type": "string", "maxLength": 20 },
+        "accentColor": { "type": "string", "maxLength": 20 },
+        "surfaceColor": { "type": "string", "maxLength": 20 },
+        "sectionCategoriesTitle": { "type": "string", "maxLength": 80 },
+        "sectionBestSellersTitle": { "type": "string", "maxLength": 80 },
+        "sectionCombosTitle": { "type": "string", "maxLength": 80 },
+        "sectionSuggestionsTitle": { "type": "string", "maxLength": 80 },
+        "sectionAboutTitle": { "type": "string", "maxLength": 80 },
+        "footerText": { "type": "string", "maxLength": 200 },
+        "whatsappNumber": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 240 },
+        "city": { "type": "string", "maxLength": 100 },
+        "state": { "type": "string", "enum": ["RS"] },
+        "allowedCitiesRS": { "type": "array" },
+        "openingHours": { "type": "string", "maxLength": 140 },
+        "minOrderValue": { "type": "number" },
+        "estimatedDeliveryTime": { "type": "string", "maxLength": 80 },
+        "welcomeMessage": { "type": "string", "maxLength": 400 },
+        "instagramUrl": { "type": "string", "maxLength": 300 },
+        "facebookUrl": { "type": "string", "maxLength": 300 },
+        "acceptedPaymentMethods": { "type": "array" },
+        "allowDelivery": { "type": "boolean" },
+        "allowPickup": { "type": "boolean" },
+        "isOpen": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "storeName",
+        "storeTagline",
+        "logoUrl",
+        "heroBannerUrl",
+        "heroTitle",
+        "heroSubtitle",
+        "heroPrimaryCta",
+        "heroSecondaryCta",
+        "primaryColor",
+        "darkColor",
+        "accentColor",
+        "surfaceColor",
+        "sectionCategoriesTitle",
+        "sectionBestSellersTitle",
+        "sectionCombosTitle",
+        "sectionSuggestionsTitle",
+        "sectionAboutTitle",
+        "footerText",
+        "whatsappNumber",
+        "address",
+        "city",
+        "state",
+        "allowedCitiesRS",
+        "openingHours",
+        "minOrderValue",
+        "estimatedDeliveryTime",
+        "welcomeMessage",
+        "instagramUrl",
+        "facebookUrl",
+        "acceptedPaymentMethods",
+        "allowDelivery",
+        "allowPickup",
+        "isOpen",
+        "updatedAt"
+      ]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Exclusive açaí menu category.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-z0-9-]+$" },
+        "description": { "type": "string", "maxLength": 250 },
+        "imageUrl": { "type": "string", "maxLength": 150000 },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "slug", "description", "imageUrl", "active", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Açaí menu item with editable sizes, promotions, and customization options.",
+      "type": "object",
+      "properties": {
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 400 },
+        "imageUrl": { "type": "string", "maxLength": 150000 },
+        "basePrice": { "type": "number" },
+        "promoPrice": { "type": "number" },
+        "promoTag": { "type": "string", "maxLength": 40 },
+        "isBestSeller": { "type": "boolean" },
+        "isFeaturedCombo": { "type": "boolean" },
+        "isSuggestion": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "allowCustomization": { "type": "boolean" },
+        "freeToppingsLimit": { "type": "number" },
+        "sizes": { "type": "array" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "categoryId",
+        "name",
+        "description",
+        "imageUrl",
+        "basePrice",
+        "isBestSeller",
+        "isFeaturedCombo",
+        "isSuggestion",
+        "active",
+        "allowCustomization",
+        "freeToppingsLimit",
+        "sizes",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Topping": {
+      "title": "Topping",
+      "description": "Customizable topping or premium add-on for açaí orders.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "group": { "type": "string", "enum": ["free_base", "fruit", "premium"] },
+        "extraPrice": { "type": "number" },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "group", "extraPrice", "active", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "Promotion": {
+      "title": "Promotion",
+      "description": "Storewide or product-specific promotional offer with expiration.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "discountType": { "type": "string", "enum": ["percentage", "fixed", "promo_price", "combo"] },
+        "discountValue": { "type": "number" },
+        "productId": { "type": "string", "maxLength": 128 },
+        "couponCode": { "type": "string", "maxLength": 40 },
+        "expiresAt": { "type": "string", "maxLength": 30 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "description",
+        "discountType",
+        "discountValue",
+        "productId",
+        "couponCode",
+        "expiresAt",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeliveryZone": {
+      "title": "DeliveryZone",
+      "description": "Neighborhood-specific delivery fee and estimated timeframe in Rio Grande do Sul.",
+      "type": "object",
+      "properties": {
+        "neighborhood": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 100 },
+        "fee": { "type": "number" },
+        "estimatedTime": { "type": "string", "maxLength": 60 },
+        "available": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["neighborhood", "city", "fee", "estimatedTime", "available", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Recorded customer order in Rio Grande do Sul prepared for WhatsApp confirmation.",
+      "type": "object",
+      "properties": {
+        "orderCode": { "type": "string", "maxLength": 20 },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerPhone": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "deliveryType": { "type": "string", "enum": ["delivery", "pickup"] },
+        "cep": { "type": "string", "maxLength": 20 },
+        "street": { "type": "string", "maxLength": 160 },
+        "number": { "type": "string", "maxLength": 30 },
+        "neighborhood": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 100 },
+        "state": { "type": "string", "enum": ["RS"] },
+        "complement": { "type": "string", "maxLength": 120 },
+        "reference": { "type": "string", "maxLength": 160 },
+        "paymentMethod": { "type": "string", "enum": ["pix", "cash", "debit", "credit"] },
+        "needsChange": { "type": "boolean" },
+        "changeFor": { "type": "number" },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "discount": { "type": "number" },
+        "total": { "type": "number" },
+        "promoCode": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "preparing", "delivering", "completed", "cancelled"] },
+        "cancelReason": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderCode",
+        "customerUid",
+        "customerName",
+        "customerPhone",
+        "deliveryType",
+        "cep",
+        "street",
+        "number",
+        "neighborhood",
+        "city",
+        "state",
+        "complement",
+        "reference",
+        "paymentMethod",
+        "needsChange",
+        "changeFor",
+        "items",
+        "subtotal",
+        "deliveryFee",
+        "discount",
+        "total",
+        "promoCode",
+        "status",
+        "cancelReason",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private customer delivery address and contact profile in Rio Grande do Sul.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "cep": { "type": "string", "maxLength": 20 },
+        "street": { "type": "string", "maxLength": 160 },
+        "number": { "type": "string", "maxLength": 30 },
+        "neighborhood": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 100 },
+        "state": { "type": "string", "enum": ["RS"] },
+        "complement": { "type": "string", "maxLength": 120 },
+        "reference": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "phone", "cep", "street", "number", "neighborhood", "city", "state", "complement", "reference", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized store administrator record.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "createdAt"]
+    },
+    "ManagerUser": {
+      "title": "ManagerUser",
+      "description": "Store manager with full access to all web app and Order Manager functions.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "roleLabel": { "type": "string", "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "addedByEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "name", "roleLabel", "active", "addedByEmail", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/storeSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Storefront configuration document (main)."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Açaí menu categories."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Açaí products catalog."
+    },
+    "/toppings/{toppingId}": {
+      "schema": { "$ref": "#/entities/Topping" },
+      "description": "Customizable toppings and premium add-ons."
+    },
+    "/promotions/{promotionId}": {
+      "schema": { "$ref": "#/entities/Promotion" },
+      "description": "Promotional campaigns and coupons."
+    },
+    "/deliveryZones/{zoneId}": {
+      "schema": { "$ref": "#/entities/DeliveryZone" },
+      "description": "Neighborhood delivery fees and timeframes."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders in Rio Grande do Sul containing PII, restricted to order owner or admin/manager."
+    },
+    "/users/{userId}/profile/{profileId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private customer delivery address profile."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Store administrators allowlist."
+    },
+    "/managers/{managerId}": {
+      "schema": { "$ref": "#/entities/ManagerUser" },
+      "description": "Store managers allowlist keyed by normalized email with full admin access."
+    }
+  }
+}
