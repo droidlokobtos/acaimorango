@@ -687,6 +687,29 @@ export async function updateOrderStatus(
   }
 }
 
+export async function deleteOrder(orderId: string): Promise<void> {
+  const path = `orders/${orderId}`;
+  try {
+    await deleteDoc(doc(db, 'orders', orderId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteCancelledOrders(orderIds: string[]): Promise<void> {
+  if (orderIds.length === 0) return;
+  const path = 'orders';
+  try {
+    const batch = writeBatch(db);
+    for (const id of orderIds.slice(0, 100)) {
+      batch.delete(doc(db, 'orders', id));
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export function emailToManagerKey(email: string): string {
   return email
     .trim()

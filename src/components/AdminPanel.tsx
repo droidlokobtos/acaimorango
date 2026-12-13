@@ -517,10 +517,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     );
   }
 
-  // Live metrics
+  // Live metrics (cancelled orders never compute order count or revenue)
   const activeProductsCount = catalog.products.filter((p) => p.active).length;
   const inactiveProductsCount = catalog.products.length - activeProductsCount;
-  const totalOrdersRevenue = liveOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+  const validOrders = liveOrders.filter((o) => o.status !== 'cancelled');
+  const totalOrdersRevenue = validOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-28 md:pb-12 space-y-6">
@@ -585,7 +586,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         <div className="p-3.5 rounded-2xl bg-white border border-[#EFE6F2]">
           <p className="text-[11px] text-[#6E5B7B]">Pedidos registrados</p>
           <p className="font-display text-xl font-bold text-[#2E0B46] mt-0.5 tabular-nums">
-            {liveOrders.length}
+            {validOrders.length}
           </p>
         </div>
         <div className="p-3.5 rounded-2xl bg-white border border-[#EFE6F2]">
