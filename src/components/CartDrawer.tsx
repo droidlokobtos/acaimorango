@@ -54,6 +54,7 @@ interface CartDrawerProps {
   currentUserUid: string | null;
   savedProfile: UserProfile | null;
   onGoToAdminSettings: () => void;
+  onGoToTrackOrder?: () => void;
 }
 
 type CheckoutStep = 'cart' | 'checkout' | 'success';
@@ -76,6 +77,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   currentUserUid,
   savedProfile,
   onGoToAdminSettings,
+  onGoToTrackOrder,
 }) => {
   const [step, setStep] = useState<CheckoutStep>('cart');
   const [couponInput, setCouponInput] = useState('');
@@ -351,6 +353,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         courierPhone: '',
         courierEmail: '',
         courierNotifiedAt: '',
+        courierLat: null,
+        courierLng: null,
+        courierLocationUpdatedAt: '',
       });
 
       const message = buildWhatsAppOrderMessage({
@@ -541,6 +546,21 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   {completedMessage}
                 </pre>
               </div>
+
+              {onGoToTrackOrder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep('cart');
+                    onClose();
+                    onGoToTrackOrder();
+                  }}
+                  className="w-full h-11 rounded-xl bg-[#4A0E78] hover:bg-[#5B1491] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <MapPin className="w-4 h-4" />
+                  <span>Acompanhar Entrega no Mapa ao Vivo</span>
+                </button>
+              )}
 
               <button
                 type="button"

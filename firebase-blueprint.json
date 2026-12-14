@@ -237,6 +237,9 @@
         "courierPhone": { "type": "string", "maxLength": 30 },
         "courierEmail": { "type": "string", "maxLength": 160 },
         "courierNotifiedAt": { "type": "string", "maxLength": 40 },
+        "courierLat": { "type": "number" },
+        "courierLng": { "type": "number" },
+        "courierLocationUpdatedAt": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -270,6 +273,9 @@
         "courierPhone",
         "courierEmail",
         "courierNotifiedAt",
+        "courierLat",
+        "courierLng",
+        "courierLocationUpdatedAt",
         "createdAt",
         "updatedAt"
       ]

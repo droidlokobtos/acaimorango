@@ -342,6 +342,7 @@ export default function App() {
           currentUserUid={user?.uid ?? null}
           savedProfile={savedProfile}
           onGoToAdminSettings={() => setActiveTab('admin')}
+          onGoToTrackOrder={() => setActiveTab('account')}
         />
       </div>
     </ErrorBoundary>

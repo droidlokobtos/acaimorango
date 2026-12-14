@@ -234,6 +234,7 @@ service cloud.firestore {
         'paymentMethod', 'needsChange', 'changeFor', 'items', 'subtotal',
         'deliveryFee', 'discount', 'total', 'promoCode', 'status', 'cancelReason',
         'courierId', 'courierName', 'courierPhone', 'courierEmail', 'courierNotifiedAt',
+        'courierLat', 'courierLng', 'courierLocationUpdatedAt',
         'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
@@ -242,6 +243,7 @@ service cloud.firestore {
         'paymentMethod', 'needsChange', 'changeFor', 'items', 'subtotal',
         'deliveryFee', 'discount', 'total', 'promoCode', 'status', 'cancelReason',
         'courierId', 'courierName', 'courierPhone', 'courierEmail', 'courierNotifiedAt',
+        'courierLat', 'courierLng', 'courierLocationUpdatedAt',
         'createdAt', 'updatedAt'
       ]) &&
       data.orderCode is string && data.orderCode.size() >= 1 && data.orderCode.size() <= 20 &&
@@ -279,6 +281,9 @@ service cloud.firestore {
       data.courierEmail is string && data.courierEmail.size() <= 160 &&
       data.courierEmail == data.courierEmail.lower() &&
       data.courierNotifiedAt is string && data.courierNotifiedAt.size() <= 40 &&
+      (data.courierLat == null || (data.courierLat is number && data.courierLat >= -90 && data.courierLat <= 90)) &&
+      (data.courierLng == null || (data.courierLng is number && data.courierLng >= -180 && data.courierLng <= 180)) &&
+      data.courierLocationUpdatedAt is string && data.courierLocationUpdatedAt.size() <= 40 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -468,11 +473,24 @@ service cloud.firestore {
             existing().courierEmail is string &&
             existing().courierEmail != '' &&
             existing().courierEmail == request.auth.token.email.lower() &&
-            existing().status in ['pending', 'preparing', 'delivering'] &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
             (
-              (existing().status in ['pending', 'preparing'] && incoming().status == 'delivering') ||
-              (existing().status == 'delivering' && incoming().status == 'completed')
+              (
+                existing().status in ['pending', 'preparing', 'delivering'] &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'courierLat', 'courierLng', 'courierLocationUpdatedAt', 'updatedAt'
+                ]) &&
+                (
+                  (existing().status in ['pending', 'preparing'] && incoming().status == 'delivering') ||
+                  (existing().status == 'delivering' && incoming().status == 'completed')
+                )
+              ) ||
+              (
+                existing().status == 'delivering' &&
+                incoming().status == 'delivering' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'courierLat', 'courierLng', 'courierLocationUpdatedAt', 'updatedAt'
+                ])
+              )
             )
           )
         );

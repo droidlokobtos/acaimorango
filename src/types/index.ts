@@ -168,6 +168,9 @@ export interface OrderRecord {
   courierPhone?: string;
   courierEmail?: string;
   courierNotifiedAt?: string;
+  courierLat?: number | null;
+  courierLng?: number | null;
+  courierLocationUpdatedAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

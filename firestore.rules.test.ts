@@ -159,4 +159,20 @@ export const dirtyDozenPayloads = [
     payload: { status: 'delivering', total: 0 },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    name: 'Unauthorized GPS Coordinate Tampering by Non-Courier',
+    operation: 'update',
+    path: '/orders/order_assigned_1',
+    auth: { uid: 'customer_1', email: 'customer@example.com', email_verified: true },
+    payload: { courierLat: -30.0346, courierLng: -51.2177 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: 'Out-of-Range GPS Coordinate Poisoning by Courier',
+    operation: 'update',
+    path: '/orders/order_assigned_1',
+    auth: { uid: 'courier_1', email: 'entregador@example.com', email_verified: true },
+    payload: { courierLat: 999, courierLng: -51.2177 },
+    expected: 'PERMISSION_DENIED',
+  },
 ];
