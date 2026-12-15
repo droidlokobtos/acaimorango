@@ -60,6 +60,16 @@ function mergeSettingsWithDefaults(raw: Partial<StoreSettings> | undefined): Sto
     city: typeof raw.city === 'string' ? raw.city : '',
     state: 'RS',
     allowedCitiesRS: Array.isArray(raw.allowedCitiesRS) ? raw.allowedCitiesRS : [],
+    heroCarouselProductIds: Array.isArray(raw.heroCarouselProductIds)
+      ? Array.from(
+          new Set(
+            raw.heroCarouselProductIds
+              .filter((id): id is string => typeof id === 'string')
+              .map((id) => id.trim().slice(0, 128))
+              .filter(Boolean),
+          ),
+        ).slice(0, 20)
+      : [],
     acceptedPaymentMethods:
       Array.isArray(raw.acceptedPaymentMethods) && raw.acceptedPaymentMethods.length > 0
         ? raw.acceptedPaymentMethods
@@ -152,6 +162,14 @@ function serializeStoreSettings(settings: StoreSettings) {
     storeTagline: settings.storeTagline.trim().slice(0, 160),
     logoUrl: settings.logoUrl.trim().slice(0, 150000),
     heroBannerUrl: settings.heroBannerUrl.trim().slice(0, 150000),
+    heroCarouselProductIds: Array.from(
+      new Set(
+        (settings.heroCarouselProductIds || [])
+          .filter((id): id is string => typeof id === 'string')
+          .map((id) => id.trim().slice(0, 128))
+          .filter(Boolean),
+      ),
+    ).slice(0, 20),
     heroTitle: settings.heroTitle.trim().slice(0, 160) || DEFAULT_STORE_SETTINGS.heroTitle,
     heroSubtitle: settings.heroSubtitle.trim().slice(0, 400),
     heroPrimaryCta: settings.heroPrimaryCta.trim().slice(0, 60) || 'Montar Meu Açaí',

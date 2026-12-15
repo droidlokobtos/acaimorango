@@ -59,7 +59,7 @@ service cloud.firestore {
     // --- Entity Validation Blueprints ---
     function isValidStoreSettings(data) {
       return data.keys().hasAll([
-        'storeName', 'storeTagline', 'logoUrl', 'heroBannerUrl', 'heroTitle', 'heroSubtitle',
+        'storeName', 'storeTagline', 'logoUrl', 'heroBannerUrl', 'heroCarouselProductIds', 'heroTitle', 'heroSubtitle',
         'heroPrimaryCta', 'heroSecondaryCta', 'primaryColor', 'darkColor', 'accentColor', 'surfaceColor',
         'sectionCategoriesTitle', 'sectionBestSellersTitle', 'sectionCombosTitle',
         'sectionSuggestionsTitle', 'sectionAboutTitle', 'footerText',
@@ -69,7 +69,7 @@ service cloud.firestore {
         'isOpen', 'clearCancelledOrderValues', 'autoAssignCourier', 'autoOpenCourierWhatsApp', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'storeName', 'storeTagline', 'logoUrl', 'heroBannerUrl', 'heroTitle', 'heroSubtitle',
+        'storeName', 'storeTagline', 'logoUrl', 'heroBannerUrl', 'heroCarouselProductIds', 'heroTitle', 'heroSubtitle',
         'heroPrimaryCta', 'heroSecondaryCta', 'primaryColor', 'darkColor', 'accentColor', 'surfaceColor',
         'sectionCategoriesTitle', 'sectionBestSellersTitle', 'sectionCombosTitle',
         'sectionSuggestionsTitle', 'sectionAboutTitle', 'footerText',
@@ -82,6 +82,12 @@ service cloud.firestore {
       data.storeTagline is string && data.storeTagline.size() <= 160 &&
       data.logoUrl is string && data.logoUrl.size() <= 150000 &&
       data.heroBannerUrl is string && data.heroBannerUrl.size() <= 150000 &&
+      data.heroCarouselProductIds is list && data.heroCarouselProductIds.size() <= 20 &&
+      (data.heroCarouselProductIds.size() == 0 || (
+        data.heroCarouselProductIds[0] is string &&
+        data.heroCarouselProductIds[0].size() >= 1 &&
+        data.heroCarouselProductIds[0].size() <= 128
+      )) &&
       data.heroTitle is string && data.heroTitle.size() >= 1 && data.heroTitle.size() <= 160 &&
       data.heroSubtitle is string && data.heroSubtitle.size() <= 400 &&
       data.heroPrimaryCta is string && data.heroPrimaryCta.size() >= 1 && data.heroPrimaryCta.size() <= 60 &&

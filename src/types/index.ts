@@ -11,6 +11,7 @@ export interface StoreSettings {
   storeTagline: string;
   logoUrl: string;
   heroBannerUrl: string;
+  heroCarouselProductIds: string[];
   heroTitle: string;
   heroSubtitle: string;
   heroPrimaryCta: string;
