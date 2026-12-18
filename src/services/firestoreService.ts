@@ -24,13 +24,25 @@ import {
   DEFAULT_STORE_SETTINGS,
   DEFAULT_TOPPINGS,
 } from '../data/defaultCatalog.ts';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import type {
+  AcaiBenefitStatus,
   AdminAccessInfo,
+  CartItem,
   Category,
   Courier,
+  CourierAcaiBenefit,
+  CourierDailyClosing,
+  CourierDailyStipend,
+  CourierDeliveryLedger,
+  CourierFinanceAudit,
+  CourierPayment,
+  CourierPaymentMethod,
   CourierVehicle,
+  CustomerPurchaseType,
   DeliveryZone,
+  FirstPurchaseClaim,
+  LedgerStatus,
   ManagerUser,
   OrderRecord,
   OrderStatus,
@@ -40,7 +52,22 @@ import type {
   Topping,
   UserProfile,
 } from '../types/index.ts';
-import { normalizePhoneForWhatsApp } from '../utils/format.ts';
+import {
+  ACAI_BENEFIT_ML,
+  DAILY_STIPEND_CENTS,
+  DELIVERY_FEE_CENTS,
+  formatCents,
+  getBrasiliaDateKey,
+} from '../utils/courierFinance.ts';
+import {
+  calculateOrderPricing,
+  getAlternateBrazilPhoneKey,
+  normalizeCanonicalPhone,
+  orderItemsToLineInputs,
+  recalculateAuthoritativeCartItem,
+  type OrderPricingBreakdown,
+} from '../utils/discountEngine.ts';
+import { normalizePhoneForWhatsApp, slugify } from '../utils/format.ts';
 
 export interface CatalogSnapshotData {
   settings: StoreSettings;
@@ -67,6 +94,11 @@ function mergeSettingsWithDefaults(raw: Partial<StoreSettings> | undefined): Sto
     clearCancelledOrderValues: Boolean(raw.clearCancelledOrderValues ?? false),
     autoAssignCourier: raw.autoAssignCourier !== undefined ? Boolean(raw.autoAssignCourier) : true,
     autoOpenCourierWhatsApp: Boolean(raw.autoOpenCourierWhatsApp ?? false),
+    firstPurchaseDiscountEnabled: Boolean(raw.firstPurchaseDiscountEnabled ?? false),
+    firstPurchaseDiscountType:
+      raw.firstPurchaseDiscountType === 'fixed' ? 'fixed' : 'percentage',
+    firstPurchaseDiscountValue: Math.max(0, Number(raw.firstPurchaseDiscountValue) || 0),
+    firstPurchaseAllowStackWithCoupon: Boolean(raw.firstPurchaseAllowStackWithCoupon ?? false),
   };
 }
 
@@ -156,10 +188,22 @@ function serializeStoreSettings(settings: StoreSettings) {
     heroSubtitle: settings.heroSubtitle.trim().slice(0, 400),
     heroPrimaryCta: settings.heroPrimaryCta.trim().slice(0, 60) || 'Montar Meu Açaí',
     heroSecondaryCta: settings.heroSecondaryCta.trim().slice(0, 60) || 'Ver Cardápio',
-    primaryColor: settings.primaryColor.trim().slice(0, 20) || '#4A0E78',
-    darkColor: settings.darkColor.trim().slice(0, 20) || '#2E0B46',
-    accentColor: settings.accentColor.trim().slice(0, 20) || '#E11D48',
-    surfaceColor: settings.surfaceColor.trim().slice(0, 20) || '#FAF6FC',
+    primaryColor:
+      settings.primaryColor.trim().length >= 4
+        ? settings.primaryColor.trim().slice(0, 20)
+        : '#4A0E78',
+    darkColor:
+      settings.darkColor.trim().length >= 4
+        ? settings.darkColor.trim().slice(0, 20)
+        : '#2E0B46',
+    accentColor:
+      settings.accentColor.trim().length >= 4
+        ? settings.accentColor.trim().slice(0, 20)
+        : '#E11D48',
+    surfaceColor:
+      settings.surfaceColor.trim().length >= 4
+        ? settings.surfaceColor.trim().slice(0, 20)
+        : '#FAF6FC',
     sectionCategoriesTitle: settings.sectionCategoriesTitle.trim().slice(0, 80),
     sectionBestSellersTitle: settings.sectionBestSellersTitle.trim().slice(0, 80),
     sectionCombosTitle: settings.sectionCombosTitle.trim().slice(0, 80),
@@ -172,7 +216,7 @@ function serializeStoreSettings(settings: StoreSettings) {
     state: 'RS' as const,
     allowedCitiesRS: (settings.allowedCitiesRS || []).slice(0, 100).map((c) => c.trim().slice(0, 100)).filter(Boolean),
     openingHours: settings.openingHours.trim().slice(0, 140),
-    minOrderValue: Math.max(0, Number(settings.minOrderValue) || 0),
+    minOrderValue: Math.max(0, Math.min(10000, Number(settings.minOrderValue) || 0)),
     estimatedDeliveryTime: settings.estimatedDeliveryTime.trim().slice(0, 80),
     welcomeMessage: settings.welcomeMessage.trim().slice(0, 400),
     instagramUrl: settings.instagramUrl.trim().slice(0, 300),
@@ -187,6 +231,14 @@ function serializeStoreSettings(settings: StoreSettings) {
     clearCancelledOrderValues: Boolean(settings.clearCancelledOrderValues),
     autoAssignCourier: Boolean(settings.autoAssignCourier),
     autoOpenCourierWhatsApp: Boolean(settings.autoOpenCourierWhatsApp),
+    firstPurchaseDiscountEnabled: Boolean(settings.firstPurchaseDiscountEnabled),
+    firstPurchaseDiscountType:
+      settings.firstPurchaseDiscountType === 'fixed' ? 'fixed' : 'percentage',
+    firstPurchaseDiscountValue: Math.max(
+      0,
+      Math.min(10000, Number(settings.firstPurchaseDiscountValue) || 0),
+    ),
+    firstPurchaseAllowStackWithCoupon: Boolean(settings.firstPurchaseAllowStackWithCoupon),
     updatedAt: serverTimestamp(),
   };
 }
@@ -257,6 +309,7 @@ export async function seedCatalogToFirestore(
       couponCode: promo.couponCode ? promo.couponCode.slice(0, 40) : null,
       expiresAt: promo.expiresAt ? promo.expiresAt.slice(0, 30) : null,
       active: Boolean(promo.active),
+      isFirstPurchaseOnly: Boolean(promo.isFirstPurchaseOnly),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -297,15 +350,17 @@ export async function saveCategory(cat: Category, isNew: boolean): Promise<void>
     let createdAt: unknown = serverTimestamp();
     if (!isNew) {
       const existingSnap = await getDoc(docRef);
-      if (existingSnap.exists()) createdAt = existingSnap.data().createdAt;
+      if (existingSnap.exists() && existingSnap.data().createdAt) {
+        createdAt = existingSnap.data().createdAt;
+      }
     }
     await setDoc(docRef, {
-      name: cat.name.trim().slice(0, 80),
-      slug: cat.slug.trim().slice(0, 80),
+      name: cat.name.trim().slice(0, 80) || 'Categoria',
+      slug: slugify(cat.slug || cat.name).slice(0, 80) || 'categoria',
       description: cat.description.trim().slice(0, 250),
       imageUrl: cat.imageUrl.trim().slice(0, 150000),
       active: Boolean(cat.active),
-      sortOrder: Number(cat.sortOrder) || 0,
+      sortOrder: Math.max(0, Math.min(1000, Math.floor(Number(cat.sortOrder) || 0))),
       createdAt,
       updatedAt: serverTimestamp(),
     });
@@ -330,35 +385,35 @@ export async function saveProduct(prod: Product, isNew: boolean): Promise<void> 
     let createdAt: unknown = serverTimestamp();
     if (!isNew) {
       const existingSnap = await getDoc(docRef);
-      if (existingSnap.exists()) {
+      if (existingSnap.exists() && existingSnap.data().createdAt) {
         createdAt = existingSnap.data().createdAt;
       }
     }
     await setDoc(docRef, {
-      categoryId: prod.categoryId.slice(0, 128),
-      name: prod.name.trim().slice(0, 120),
+      categoryId: prod.categoryId.trim().slice(0, 128) || 'cat_tradicional',
+      name: prod.name.trim().slice(0, 120) || 'Produto',
       description: prod.description.trim().slice(0, 400),
       imageUrl: prod.imageUrl.trim().slice(0, 150000),
-      basePrice: Math.max(0, Number(prod.basePrice) || 0),
+      basePrice: Math.max(0, Math.min(10000, Number(prod.basePrice) || 0)),
       promoPrice:
         prod.promoPrice !== null && prod.promoPrice !== undefined
-          ? Math.max(0, Number(prod.promoPrice))
+          ? Math.max(0, Math.min(10000, Number(prod.promoPrice) || 0))
           : null,
-      promoTag: prod.promoTag ? prod.promoTag.trim().slice(0, 40) : null,
+      promoTag: prod.promoTag && prod.promoTag.trim() ? prod.promoTag.trim().slice(0, 40) : null,
       isBestSeller: Boolean(prod.isBestSeller),
       isFeaturedCombo: Boolean(prod.isFeaturedCombo),
       isSuggestion: Boolean(prod.isSuggestion),
       active: Boolean(prod.active),
       allowCustomization: Boolean(prod.allowCustomization),
-      freeToppingsLimit: Math.max(0, Math.min(20, Number(prod.freeToppingsLimit) || 0)),
-      sizes: prod.sizes.slice(0, 10).map((s) => ({
-        id: s.id.slice(0, 40),
-        label: s.label.trim().slice(0, 40),
-        priceDelta: Math.max(0, Number(s.priceDelta) || 0),
+      freeToppingsLimit: Math.max(0, Math.min(20, Math.floor(Number(prod.freeToppingsLimit) || 0))),
+      sizes: prod.sizes.slice(0, 10).map((s, idx) => ({
+        id: (s.id || `sz_${idx}`).slice(0, 40),
+        label: s.label.trim().slice(0, 40) || 'Padrão',
+        priceDelta: Math.max(0, Math.min(10000, Number(s.priceDelta) || 0)),
       })),
       trackStock: Boolean(prod.trackStock),
       stockQuantity: Math.max(0, Math.min(100000, Math.floor(Number(prod.stockQuantity) || 0))),
-      sortOrder: Number(prod.sortOrder) || 0,
+      sortOrder: Math.max(0, Math.min(1000, Math.floor(Number(prod.sortOrder) || 0))),
       createdAt,
       updatedAt: serverTimestamp(),
     });
@@ -383,16 +438,16 @@ export async function saveTopping(topping: Topping, isNew: boolean): Promise<voi
     let createdAt: unknown = serverTimestamp();
     if (!isNew) {
       const existingSnap = await getDoc(docRef);
-      if (existingSnap.exists()) {
+      if (existingSnap.exists() && existingSnap.data().createdAt) {
         createdAt = existingSnap.data().createdAt;
       }
     }
     await setDoc(docRef, {
-      name: topping.name.trim().slice(0, 80),
+      name: topping.name.trim().slice(0, 80) || 'Adicional',
       group: topping.group,
-      extraPrice: Math.max(0, Number(topping.extraPrice) || 0),
+      extraPrice: Math.max(0, Math.min(1000, Number(topping.extraPrice) || 0)),
       active: Boolean(topping.active),
-      sortOrder: Number(topping.sortOrder) || 0,
+      sortOrder: Math.max(0, Math.min(1000, Math.floor(Number(topping.sortOrder) || 0))),
       createdAt,
       updatedAt: serverTimestamp(),
     });
@@ -417,19 +472,22 @@ export async function savePromotion(promo: Promotion, isNew: boolean): Promise<v
     let createdAt: unknown = serverTimestamp();
     if (!isNew) {
       const existingSnap = await getDoc(docRef);
-      if (existingSnap.exists()) {
+      if (existingSnap.exists() && existingSnap.data().createdAt) {
         createdAt = existingSnap.data().createdAt;
       }
     }
     await setDoc(docRef, {
-      title: promo.title.trim().slice(0, 120),
+      title: promo.title.trim().slice(0, 120) || 'Promoção',
       description: promo.description.trim().slice(0, 300),
       discountType: promo.discountType,
-      discountValue: Math.max(0, Number(promo.discountValue) || 0),
+      discountValue: Math.max(0, Math.min(10000, Number(promo.discountValue) || 0)),
       productId: promo.productId ? promo.productId.slice(0, 128) : null,
-      couponCode: promo.couponCode ? promo.couponCode.trim().toUpperCase().slice(0, 40) : null,
-      expiresAt: promo.expiresAt ? promo.expiresAt.slice(0, 30) : null,
+      couponCode: promo.couponCode && promo.couponCode.trim()
+        ? promo.couponCode.trim().toUpperCase().slice(0, 40)
+        : null,
+      expiresAt: promo.expiresAt && promo.expiresAt.trim() ? promo.expiresAt.trim().slice(0, 30) : null,
       active: Boolean(promo.active),
+      isFirstPurchaseOnly: Boolean(promo.isFirstPurchaseOnly),
       createdAt,
       updatedAt: serverTimestamp(),
     });
@@ -454,15 +512,15 @@ export async function saveDeliveryZone(zone: DeliveryZone, isNew: boolean): Prom
     let createdAt: unknown = serverTimestamp();
     if (!isNew) {
       const existingSnap = await getDoc(docRef);
-      if (existingSnap.exists()) {
+      if (existingSnap.exists() && existingSnap.data().createdAt) {
         createdAt = existingSnap.data().createdAt;
       }
     }
     await setDoc(docRef, {
-      neighborhood: zone.neighborhood.trim().slice(0, 120),
+      neighborhood: zone.neighborhood.trim().slice(0, 120) || 'Bairro',
       city: (zone.city || '').trim().slice(0, 100),
-      fee: Math.max(0, Number(zone.fee) || 0),
-      estimatedTime: zone.estimatedTime.trim().slice(0, 60),
+      fee: Math.max(0, Math.min(1000, Number(zone.fee) || 0)),
+      estimatedTime: zone.estimatedTime.trim().slice(0, 60) || '30 min',
       available: Boolean(zone.available),
       createdAt,
       updatedAt: serverTimestamp(),
@@ -481,11 +539,137 @@ export async function deleteDeliveryZone(id: string): Promise<void> {
   }
 }
 
-export async function createOrder(
-  order: Omit<OrderRecord, 'id' | 'createdAt' | 'updatedAt'>,
-): Promise<string> {
+export interface FirstPurchaseEligibilityResult {
+  status: CustomerPurchaseType | 'unknown';
+  phoneKey: string;
+  reason: string;
+}
+
+export async function checkPhoneFirstPurchaseEligibility(
+  rawPhone: string,
+  customerUid: string | null,
+): Promise<FirstPurchaseEligibilityResult> {
+  const phoneKey = normalizeCanonicalPhone(rawPhone);
+  const altKey = getAlternateBrazilPhoneKey(phoneKey);
+
+  try {
+    const reads: Promise<unknown>[] = [];
+    if (phoneKey) reads.push(getDoc(doc(db, 'firstPurchaseClaims', phoneKey)));
+    if (altKey) reads.push(getDoc(doc(db, 'firstPurchaseClaims', altKey)));
+    if (customerUid) {
+      reads.push(getDoc(doc(db, 'firstPurchaseClaims', `uid_${customerUid}`)));
+      reads.push(fetchOrdersForCustomer(customerUid).catch(() => []));
+    }
+
+    if (!phoneKey && !customerUid) {
+      return { status: 'unknown', phoneKey: '', reason: '' };
+    }
+
+    const results = await Promise.all(reads);
+    let idx = 0;
+
+    if (phoneKey) {
+      const claimSnap = results[idx++] as Awaited<ReturnType<typeof getDoc>>;
+      if (claimSnap.exists() && (claimSnap.data() as FirstPurchaseClaim).status === 'active') {
+        return {
+          status: 'recurrent',
+          phoneKey,
+          reason: 'Telefone já utilizado em pedido anterior válido.',
+        };
+      }
+    }
+
+    if (altKey) {
+      const altSnap = results[idx++] as Awaited<ReturnType<typeof getDoc>>;
+      if (altSnap.exists() && (altSnap.data() as FirstPurchaseClaim).status === 'active') {
+        return {
+          status: 'recurrent',
+          phoneKey,
+          reason: 'Telefone equivalente já utilizado em pedido anterior válido.',
+        };
+      }
+    }
+
+    if (customerUid) {
+      const uidSnap = results[idx++] as Awaited<ReturnType<typeof getDoc>>;
+      if (uidSnap.exists() && (uidSnap.data() as FirstPurchaseClaim).status === 'active') {
+        return {
+          status: 'recurrent',
+          phoneKey,
+          reason: 'Conta já possui pedido anterior válido.',
+        };
+      }
+      const customerOrders = results[idx++] as OrderRecord[];
+      if (customerOrders.some((o) => o.status !== 'cancelled')) {
+        return {
+          status: 'recurrent',
+          phoneKey,
+          reason: 'Histórico da conta já possui compra anterior válida.',
+        };
+      }
+    }
+
+    if (!phoneKey) {
+      return { status: 'unknown', phoneKey: '', reason: '' };
+    }
+
+    return {
+      status: 'first_purchase',
+      phoneKey,
+      reason: 'Nenhuma compra anterior encontrada para este telefone.',
+    };
+  } catch {
+    return {
+      status: phoneKey ? 'unknown' : 'unknown',
+      phoneKey,
+      reason: '',
+    };
+  }
+}
+
+export interface CreateOrderInput extends Omit<OrderRecord, 'id' | 'createdAt' | 'updatedAt'> {
+  cartItems?: CartItem[];
+  matchedZoneId?: string | null;
+  expectFirstPurchaseDiscount?: boolean;
+}
+
+export interface CreateOrderResult {
+  orderId: string;
+  pricing: OrderPricingBreakdown;
+  customerType: CustomerPurchaseType;
+  normalizedPhone: string;
+}
+
+export async function createOrder(order: CreateOrderInput): Promise<CreateOrderResult> {
   const orderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const path = `orders/${orderId}`;
+  const phoneKey = normalizeCanonicalPhone(order.customerPhone);
+  if (!phoneKey) {
+    throw new Error('ORDER_VALIDATION:Informe um número de telefone válido com DDD.');
+  }
+  const altPhoneKey = getAlternateBrazilPhoneKey(phoneKey);
+
+  // Preload catalog collections outside tx for fallback/topping lookups;
+  // referenced products, settings, zone, promo & claims are re-read inside tx atomically.
+  const [promosSnap, topsSnap, zonesSnap, customerOrders] = await Promise.all([
+    getDocs(query(collection(db, 'promotions'), limit(50))).catch(() => null),
+    getDocs(query(collection(db, 'toppings'), limit(100))).catch(() => null),
+    getDocs(query(collection(db, 'deliveryZones'), limit(100))).catch(() => null),
+    order.customerUid ? fetchOrdersForCustomer(order.customerUid).catch(() => []) : Promise.resolve([]),
+  ]);
+
+  const basePromotions: Promotion[] =
+    promosSnap && !promosSnap.empty
+      ? promosSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Promotion, 'id'>) }))
+      : DEFAULT_PROMOTIONS;
+  const liveToppings: Topping[] =
+    topsSnap && !topsSnap.empty
+      ? topsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Topping, 'id'>) }))
+      : DEFAULT_TOPPINGS;
+  const liveZones: DeliveryZone[] =
+    zonesSnap && !zonesSnap.empty
+      ? zonesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DeliveryZone, 'id'>) }))
+      : DEFAULT_DELIVERY_ZONES;
 
   const qtyByProduct = new Map<string, { name: string; qty: number }>();
   for (const item of order.items) {
@@ -497,8 +681,41 @@ export async function createOrder(
     });
   }
 
+  const matchedZone =
+    order.deliveryType === 'delivery'
+      ? liveZones.find(
+          (z) =>
+            z.available &&
+            ((order.matchedZoneId && z.id === order.matchedZoneId) ||
+              z.neighborhood.toLowerCase() === order.neighborhood.trim().toLowerCase()),
+        ) || null
+      : null;
+
   try {
+    let finalPricing: OrderPricingBreakdown | null = null;
+    let finalCustomerType: CustomerPurchaseType = 'first_purchase';
+
     await runTransaction(db, async (tx) => {
+      // 1. ALL TRANSACTIONAL READS BEFORE ANY WRITES
+      const settingsSnap = await tx.get(doc(db, 'storeSettings', 'main'));
+      const claimRef = doc(db, 'firstPurchaseClaims', phoneKey);
+      const claimSnap = await tx.get(claimRef);
+      const altClaimRef = altPhoneKey ? doc(db, 'firstPurchaseClaims', altPhoneKey) : null;
+      const altClaimSnap = altClaimRef ? await tx.get(altClaimRef) : null;
+      const uidClaimRef = order.customerUid
+        ? doc(db, 'firstPurchaseClaims', `uid_${order.customerUid}`)
+        : null;
+      const uidClaimSnap = uidClaimRef ? await tx.get(uidClaimRef) : null;
+
+      const appliedPromoSnap = order.appliedPromoId
+        ? await tx.get(doc(db, 'promotions', order.appliedPromoId))
+        : null;
+      const zoneSnap =
+        order.deliveryType === 'delivery' && matchedZone
+          ? await tx.get(doc(db, 'deliveryZones', matchedZone.id))
+          : null;
+
+      const liveProducts: Product[] = [];
       const stockUpdates: Array<{
         ref: ReturnType<typeof doc>;
         nextStock: number;
@@ -508,7 +725,8 @@ export async function createOrder(
         const prodRef = doc(db, 'products', productId);
         const prodSnap = await tx.get(prodRef);
         if (prodSnap.exists()) {
-          const data = prodSnap.data() as Partial<Product>;
+          const data = prodSnap.data() as Omit<Product, 'id'>;
+          liveProducts.push({ id: prodSnap.id, ...data });
           if (data.trackStock === true) {
             const currentStock = Math.max(0, Math.floor(Number(data.stockQuantity) || 0));
             if (currentStock < info.qty) {
@@ -524,6 +742,110 @@ export async function createOrder(
         }
       }
 
+      // 2. AUTHORITATIVE PRICING & FIRST-PURCHASE ELIGIBILITY
+      const liveSettings = settingsSnap.exists()
+        ? mergeSettingsWithDefaults(settingsSnap.data() as Partial<StoreSettings>)
+        : DEFAULT_STORE_SETTINGS;
+
+      const livePromotions = basePromotions.slice();
+      let liveAppliedPromo: Promotion | null = null;
+      if (appliedPromoSnap && appliedPromoSnap.exists()) {
+        liveAppliedPromo = {
+          id: appliedPromoSnap.id,
+          ...(appliedPromoSnap.data() as Omit<Promotion, 'id'>),
+        };
+        const idx = livePromotions.findIndex((p) => p.id === liveAppliedPromo!.id);
+        if (idx >= 0) livePromotions[idx] = liveAppliedPromo;
+        else livePromotions.push(liveAppliedPromo);
+      } else if (order.promoCode && order.promoCode !== 'PRIMEIRACOMPRA') {
+        liveAppliedPromo =
+          livePromotions.find(
+            (p) =>
+              p.active &&
+              p.couponCode &&
+              p.couponCode.toUpperCase() === order.promoCode.trim().toUpperCase(),
+          ) || null;
+      }
+
+      const authoritativeItems =
+        order.cartItems && order.cartItems.length > 0 && liveProducts.length > 0
+          ? order.cartItems.slice(0, 30).map((ci) => {
+              const authPrices = recalculateAuthoritativeCartItem(ci, liveProducts, liveToppings);
+              return {
+                productId: ci.product.id,
+                productName: ci.product.name,
+                sizeLabel: ci.selectedSize.label,
+                toppings: ci.selectedFreeToppings.map((t) => t.name),
+                premiumToppings: ci.selectedPremiumToppings.map((t) => t.name),
+                notes: ci.notes,
+                quantity: Math.max(1, Math.floor(Number(ci.quantity) || 1)),
+                unitPrice: authPrices.unitPrice,
+                lineTotal: authPrices.lineTotal,
+              };
+            })
+          : order.items.slice(0, 30).map((it) => {
+              const qty = Math.max(1, Math.floor(Number(it.quantity) || 1));
+              const unit = Math.max(0, Number(it.unitPrice) || 0);
+              return {
+                ...it,
+                quantity: qty,
+                unitPrice: unit,
+                lineTotal: Number((unit * qty).toFixed(2)),
+              };
+            });
+
+      const authoritativeDeliveryFee =
+        order.deliveryType === 'pickup'
+          ? 0
+          : zoneSnap && zoneSnap.exists()
+            ? Boolean((zoneSnap.data() as Partial<DeliveryZone>).available ?? true)
+              ? Math.max(0, Number((zoneSnap.data() as Partial<DeliveryZone>).fee) || 0)
+              : Math.max(0, Number(order.deliveryFee) || 0)
+            : matchedZone
+              ? matchedZone.fee
+              : Math.max(0, Number(order.deliveryFee) || 0);
+
+      const phoneAlreadyClaimed =
+        claimSnap.exists() && (claimSnap.data() as FirstPurchaseClaim).status === 'active';
+      const altPhoneAlreadyClaimed = Boolean(
+        altClaimSnap &&
+          altClaimSnap.exists() &&
+          (altClaimSnap.data() as FirstPurchaseClaim).status === 'active',
+      );
+      const uidAlreadyClaimed = Boolean(
+        uidClaimSnap &&
+          uidClaimSnap.exists() &&
+          (uidClaimSnap.data() as FirstPurchaseClaim).status === 'active',
+      );
+      const uidHasValidHistory = customerOrders.some((o) => o.status !== 'cancelled');
+
+      const isFirstPurchaseEligible =
+        !phoneAlreadyClaimed &&
+        !altPhoneAlreadyClaimed &&
+        !uidAlreadyClaimed &&
+        !uidHasValidHistory;
+
+      if (order.expectFirstPurchaseDiscount && !isFirstPurchaseEligible) {
+        throw new Error(
+          'FIRST_PURCHASE_CONFLICT:Este telefone ou conta já realizou uma compra válida anteriormente (ou simultaneamente). O desconto de primeira compra foi removido e o valor total foi atualizado.',
+        );
+      }
+
+      const pricing = calculateOrderPricing({
+        lines: orderItemsToLineInputs(authoritativeItems),
+        deliveryType: order.deliveryType,
+        deliveryFeeReais: authoritativeDeliveryFee,
+        otherFeesReais: order.otherFees ?? 0,
+        settings: liveSettings,
+        promotions: livePromotions,
+        appliedCouponPromo: liveAppliedPromo,
+        isFirstPurchaseEligible,
+      });
+
+      finalPricing = pricing;
+      finalCustomerType = isFirstPurchaseEligible ? 'first_purchase' : 'recurrent';
+
+      // 3. ALL WRITES
       for (const upd of stockUpdates) {
         tx.update(upd.ref, {
           stockQuantity: upd.nextStock,
@@ -536,6 +858,8 @@ export async function createOrder(
         customerUid: order.customerUid,
         customerName: order.customerName.trim().slice(0, 120),
         customerPhone: order.customerPhone.trim().slice(0, 30),
+        normalizedPhone: phoneKey,
+        customerType: finalCustomerType,
         deliveryType: order.deliveryType,
         cep: order.cep.trim().slice(0, 20),
         street: order.street.trim().slice(0, 160),
@@ -548,12 +872,17 @@ export async function createOrder(
         paymentMethod: order.paymentMethod,
         needsChange: Boolean(order.needsChange),
         changeFor: Math.max(0, Number(order.changeFor) || 0),
-        items: order.items.slice(0, 30),
-        subtotal: Math.max(0, Number(order.subtotal) || 0),
-        deliveryFee: Math.max(0, Number(order.deliveryFee) || 0),
-        discount: Math.max(0, Number(order.discount) || 0),
-        total: Math.max(0, Number(order.total) || 0),
-        promoCode: order.promoCode.trim().slice(0, 40),
+        items: authoritativeItems,
+        subtotal: pricing.subtotal,
+        deliveryFee: pricing.deliveryFee,
+        otherFees: pricing.otherFees,
+        discount: pricing.discount,
+        firstPurchaseDiscount: pricing.firstPurchaseDiscount,
+        couponDiscount: pricing.couponDiscount,
+        discountTypeLabel: pricing.discountTypeLabel.slice(0, 100),
+        appliedPromoId: pricing.appliedPromoId || null,
+        total: pricing.total,
+        promoCode: pricing.promoCode.trim().slice(0, 40),
         status: 'pending',
         cancelReason: '',
         courierId: (order.courierId || '').trim().slice(0, 128),
@@ -564,12 +893,58 @@ export async function createOrder(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+
+      // Lock phone & uid claims only when not already claimed by an earlier active order
+      if (!phoneAlreadyClaimed) {
+        tx.set(claimRef, {
+          claimType: 'phone',
+          phoneKey,
+          customerUid: order.customerUid ?? null,
+          orderId,
+          orderCode: order.orderCode.slice(0, 20),
+          discountAppliedCents: pricing.firstPurchaseDiscountCents,
+          status: 'active',
+          createdAt: claimSnap.exists() ? claimSnap.data().createdAt : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (uidClaimRef && !uidAlreadyClaimed) {
+        tx.set(uidClaimRef, {
+          claimType: 'uid',
+          phoneKey,
+          customerUid: order.customerUid,
+          orderId,
+          orderCode: order.orderCode.slice(0, 20),
+          discountAppliedCents: pricing.firstPurchaseDiscountCents,
+          status: 'active',
+          createdAt:
+            uidClaimSnap && uidClaimSnap.exists()
+              ? uidClaimSnap.data().createdAt
+              : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
 
-    return orderId;
+    if (!finalPricing) {
+      throw new Error('Falha ao calcular resumo do pedido.');
+    }
+
+    return {
+      orderId,
+      pricing: finalPricing,
+      customerType: finalCustomerType,
+      normalizedPhone: phoneKey,
+    };
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith('INSUFFICIENT_STOCK:')) {
-      throw new Error(error.message.replace('INSUFFICIENT_STOCK:', ''));
+    if (
+      error instanceof Error &&
+      (error.message.startsWith('INSUFFICIENT_STOCK:') ||
+        error.message.startsWith('FIRST_PURCHASE_CONFLICT:') ||
+        error.message.startsWith('ORDER_VALIDATION:'))
+    ) {
+      throw new Error(error.message.replace(/^[A-Z_]+:/, ''));
     }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -579,6 +954,16 @@ function mapOrderRecord(id: string, raw: Partial<Omit<OrderRecord, 'id'>>): Orde
   return {
     id,
     ...(raw as Omit<OrderRecord, 'id'>),
+    normalizedPhone:
+      typeof raw.normalizedPhone === 'string'
+        ? raw.normalizedPhone
+        : normalizeCanonicalPhone(raw.customerPhone || ''),
+    customerType: raw.customerType === 'recurrent' || raw.customerType === 'first_purchase' ? raw.customerType : undefined,
+    otherFees: Number(raw.otherFees) || 0,
+    firstPurchaseDiscount: Number(raw.firstPurchaseDiscount) || 0,
+    couponDiscount: Number(raw.couponDiscount) || 0,
+    discountTypeLabel: typeof raw.discountTypeLabel === 'string' ? raw.discountTypeLabel : '',
+    appliedPromoId: typeof raw.appliedPromoId === 'string' ? raw.appliedPromoId : null,
     courierId: typeof raw.courierId === 'string' ? raw.courierId : '',
     courierName: typeof raw.courierName === 'string' ? raw.courierName : '',
     courierPhone: typeof raw.courierPhone === 'string' ? raw.courierPhone : '',
@@ -636,6 +1021,47 @@ export async function fetchOrdersForCustomer(uid: string): Promise<OrderRecord[]
   }
 }
 
+export function subscribeOrdersForCustomer(
+  uid: string,
+  onData: (orders: OrderRecord[]) => void,
+  onErr?: (err: unknown) => void,
+): Unsubscribe {
+  const q = query(
+    collection(db, 'orders'),
+    where('customerUid', '==', uid),
+    limit(30),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => mapOrderRecord(d.id, d.data() as Partial<Omit<OrderRecord, 'id'>>))
+        .sort((a, b) => {
+          const aTime = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+          const bTime = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+          return bTime - aTime;
+        });
+      onData(items);
+    },
+    (error) => {
+      if (onErr) onErr(error);
+      else handleFirestoreError(error, OperationType.LIST, 'orders');
+    },
+  );
+}
+
+function getCurrentActorInfo(fallbackName?: string) {
+  const current = auth.currentUser;
+  const uid = current?.uid || 'system';
+  const email = (current?.email || '').trim().toLowerCase();
+  const name = (current?.displayName || fallbackName || email || 'Administrador').trim().slice(0, 120);
+  return { uid, email, name };
+}
+
+function makeAuditId(prefix = 'aud'): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export async function updateOrderStatus(
   orderId: string,
   status: OrderStatus,
@@ -643,6 +1069,7 @@ export async function updateOrderStatus(
   clearValuesOnCancel = false,
 ): Promise<void> {
   const path = `orders/${orderId}`;
+  const actor = getCurrentActorInfo();
   try {
     await runTransaction(db, async (tx) => {
       const orderRef = doc(db, 'orders', orderId);
@@ -682,6 +1109,57 @@ export async function updateOrderStatus(
         }
       }
 
+      // Pre-read financial records BEFORE any writes inside the transaction
+      const ledgerRef = doc(db, 'courierDeliveryLedgers', orderId);
+      const ledgerSnap = await tx.get(ledgerRef);
+
+      const existingCourierId = (existingOrder.courierId || '').trim();
+      let resolvedCourierEmail = (existingOrder.courierEmail || '').trim().toLowerCase();
+      let resolvedCourierName = (existingOrder.courierName || '').trim();
+
+      if (
+        status === 'completed' &&
+        existingOrder.deliveryType === 'delivery' &&
+        existingCourierId &&
+        (!resolvedCourierEmail || !resolvedCourierName)
+      ) {
+        const courierSnap = await tx.get(doc(db, 'couriers', existingCourierId));
+        if (courierSnap.exists()) {
+          const cData = courierSnap.data() as Partial<Courier>;
+          resolvedCourierEmail = resolvedCourierEmail || (cData.email || '').trim().toLowerCase();
+          resolvedCourierName = resolvedCourierName || (cData.name || '').trim();
+        }
+      }
+
+      const completionDateKey = getBrasiliaDateKey();
+      const dailyKey = existingCourierId ? `${existingCourierId}__${completionDateKey}` : '';
+      const canGrantFinance =
+        status === 'completed' &&
+        existingOrder.deliveryType === 'delivery' &&
+        Boolean(existingCourierId) &&
+        resolvedCourierEmail.length >= 3;
+
+      const stipendRef = dailyKey ? doc(db, 'courierDailyStipends', dailyKey) : null;
+      const benefitRef = dailyKey ? doc(db, 'courierAcaiBenefits', dailyKey) : null;
+      const stipendSnap = canGrantFinance && stipendRef ? await tx.get(stipendRef) : null;
+      const benefitSnap = canGrantFinance && benefitRef ? await tx.get(benefitRef) : null;
+
+      // Pre-read first-purchase claims when cancelling so cancelled orders release eligibility
+      const cancelPhoneKey = normalizeCanonicalPhone(
+        existingOrder.normalizedPhone || existingOrder.customerPhone,
+      );
+      const cancelClaimRef =
+        status === 'cancelled' && cancelPhoneKey
+          ? doc(db, 'firstPurchaseClaims', cancelPhoneKey)
+          : null;
+      const cancelUidClaimRef =
+        status === 'cancelled' && existingOrder.customerUid
+          ? doc(db, 'firstPurchaseClaims', `uid_${existingOrder.customerUid}`)
+          : null;
+      const cancelClaimSnap = cancelClaimRef ? await tx.get(cancelClaimRef) : null;
+      const cancelUidClaimSnap = cancelUidClaimRef ? await tx.get(cancelUidClaimRef) : null;
+
+      // Execute writes
       for (const upd of restockUpdates) {
         tx.update(upd.ref, {
           stockQuantity: upd.nextStock,
@@ -692,10 +1170,13 @@ export async function updateOrderStatus(
       const updatePayload: Record<string, unknown> = {
         status,
         cancelReason: cancelReason.trim().slice(0, 200),
-        courierId: (existingOrder.courierId ?? '').slice(0, 128),
-        courierName: (existingOrder.courierName ?? '').slice(0, 120),
+        courierId: existingCourierId.slice(0, 128),
+        courierName: (resolvedCourierName || existingOrder.courierName || '').slice(0, 120),
         courierPhone: (existingOrder.courierPhone ?? '').slice(0, 30),
-        courierEmail: (existingOrder.courierEmail ?? '').trim().toLowerCase().slice(0, 160),
+        courierEmail: (resolvedCourierEmail || existingOrder.courierEmail || '')
+          .trim()
+          .toLowerCase()
+          .slice(0, 160),
         courierNotifiedAt: (existingOrder.courierNotifiedAt ?? '').slice(0, 40),
         updatedAt: serverTimestamp(),
       };
@@ -703,7 +1184,11 @@ export async function updateOrderStatus(
       if (status === 'cancelled' && clearValuesOnCancel) {
         updatePayload.subtotal = 0;
         updatePayload.deliveryFee = 0;
+        updatePayload.otherFees = 0;
         updatePayload.discount = 0;
+        updatePayload.firstPurchaseDiscount = 0;
+        updatePayload.couponDiscount = 0;
+        updatePayload.discountTypeLabel = '';
         updatePayload.total = 0;
         updatePayload.needsChange = false;
         updatePayload.changeFor = 0;
@@ -715,6 +1200,163 @@ export async function updateOrderStatus(
       }
 
       tx.update(orderRef, updatePayload);
+
+      if (
+        cancelClaimRef &&
+        cancelClaimSnap &&
+        cancelClaimSnap.exists() &&
+        (cancelClaimSnap.data() as FirstPurchaseClaim).status === 'active' &&
+        (cancelClaimSnap.data() as FirstPurchaseClaim).orderId === orderId
+      ) {
+        tx.update(cancelClaimRef, {
+          status: 'released',
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (
+        cancelUidClaimRef &&
+        cancelUidClaimSnap &&
+        cancelUidClaimSnap.exists() &&
+        (cancelUidClaimSnap.data() as FirstPurchaseClaim).status === 'active' &&
+        (cancelUidClaimSnap.data() as FirstPurchaseClaim).orderId === orderId
+      ) {
+        tx.update(cancelUidClaimRef, {
+          status: 'released',
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // Void active delivery ledger if an already-completed order is cancelled later
+      if (status === 'cancelled' && ledgerSnap.exists()) {
+        const ledgerData = ledgerSnap.data() as CourierDeliveryLedger;
+        if (ledgerData.status === 'active') {
+          tx.update(ledgerRef, {
+            status: 'voided',
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(doc(db, 'courierFinanceAudits', makeAuditId('aud_void')), {
+            entityType: 'delivery_ledger',
+            entityId: orderId,
+            action: 'admin_adjustment',
+            courierId: ledgerData.courierId,
+            courierName: ledgerData.courierName,
+            courierEmail: ledgerData.courierEmail,
+            dateKey: ledgerData.dateKey,
+            amountCents: -ledgerData.amountCents,
+            description: `Pedido #${ledgerData.orderCode} cancelado após entrega: lançamento de ${formatCents(ledgerData.amountCents)} anulado.`,
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorName: actor.name,
+            createdAt: serverTimestamp(),
+          });
+        }
+      }
+
+      // Grant delivery remuneration + once-per-day stipend & açaí benefit atomically
+      if (canGrantFinance && stipendRef && benefitRef) {
+        const courierNameSafe = (resolvedCourierName || 'Entregador').slice(0, 120);
+        const orderCodeSafe = (existingOrder.orderCode || orderId.slice(-4)).slice(0, 20);
+        const nowIso = new Date().toISOString().slice(0, 40);
+
+        if (!ledgerSnap.exists()) {
+          tx.set(ledgerRef, {
+            orderId,
+            orderCode: orderCodeSafe,
+            courierId: existingCourierId.slice(0, 128),
+            courierName: courierNameSafe,
+            courierEmail: resolvedCourierEmail.slice(0, 160),
+            dateKey: completionDateKey,
+            amountCents: DELIVERY_FEE_CENTS,
+            status: 'active',
+            customerName: (existingOrder.customerName || '').slice(0, 120),
+            neighborhood: (existingOrder.neighborhood || '').slice(0, 120),
+            city: (existingOrder.city || '').slice(0, 100),
+            deliveredAt: nowIso,
+            createdByEmail: actor.email.slice(0, 160),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(doc(db, 'courierFinanceAudits', makeAuditId('aud_del')), {
+            entityType: 'delivery_ledger',
+            entityId: orderId,
+            action: 'delivery_recorded',
+            courierId: existingCourierId.slice(0, 128),
+            courierName: courierNameSafe,
+            courierEmail: resolvedCourierEmail.slice(0, 160),
+            dateKey: completionDateKey,
+            amountCents: DELIVERY_FEE_CENTS,
+            description: `Entrega concluída #${orderCodeSafe}: +${formatCents(DELIVERY_FEE_CENTS)} creditado.`,
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorName: actor.name,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        if (stipendSnap && !stipendSnap.exists()) {
+          tx.set(stipendRef, {
+            courierId: existingCourierId.slice(0, 128),
+            courierName: courierNameSafe,
+            courierEmail: resolvedCourierEmail.slice(0, 160),
+            dateKey: completionDateKey,
+            amountCents: DAILY_STIPEND_CENTS,
+            status: 'active',
+            triggerOrderId: orderId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(doc(db, 'courierFinanceAudits', makeAuditId('aud_stp')), {
+            entityType: 'stipend',
+            entityId: dailyKey,
+            action: 'stipend_granted',
+            courierId: existingCourierId.slice(0, 128),
+            courierName: courierNameSafe,
+            courierEmail: resolvedCourierEmail.slice(0, 160),
+            dateKey: completionDateKey,
+            amountCents: DAILY_STIPEND_CENTS,
+            description: `Ajuda de custo diária (${completionDateKey}): +${formatCents(DAILY_STIPEND_CENTS)} concedida.`,
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorName: actor.name,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        if (benefitSnap && !benefitSnap.exists()) {
+          tx.set(benefitRef, {
+            courierId: existingCourierId.slice(0, 128),
+            courierName: courierNameSafe,
+            courierEmail: resolvedCourierEmail.slice(0, 160),
+            dateKey: completionDateKey,
+            volumeMl: ACAI_BENEFIT_ML,
+            estimatedCostCents: 0,
+            status: 'available',
+            triggerOrderId: orderId,
+            releasedAt: '',
+            releasedByEmail: '',
+            releasedByName: '',
+            notes: '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(doc(db, 'courierFinanceAudits', makeAuditId('aud_acai')), {
+            entityType: 'acai_benefit',
+            entityId: dailyKey,
+            action: 'acai_granted',
+            courierId: existingCourierId.slice(0, 128),
+            courierName: courierNameSafe,
+            courierEmail: resolvedCourierEmail.slice(0, 160),
+            dateKey: completionDateKey,
+            amountCents: 0,
+            description: `Benefício diário de 1 açaí de ${ACAI_BENEFIT_ML} ml (${completionDateKey}) liberado.`,
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorName: actor.name,
+            createdAt: serverTimestamp(),
+          });
+        }
+      }
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1199,17 +1841,820 @@ export function subscribeOrdersForCourier(
   );
 }
 
-export async function advanceOrderStatusByCourier(
+export async function updateCourierOrderLocation(
   orderId: string,
-  nextStatus: 'delivering' | 'completed',
+  lat: number,
+  lng: number,
 ): Promise<void> {
   const path = `orders/${orderId}`;
   try {
     await updateDoc(doc(db, 'orders', orderId), {
-      status: nextStatus,
+      courierLat: Number(lat.toFixed(6)),
+      courierLng: Number(lng.toFixed(6)),
+      courierLocationUpdatedAt: new Date().toISOString().slice(0, 40),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+export async function advanceOrderStatusByCourier(
+  orderId: string,
+  nextStatus: 'delivering' | 'completed',
+  initialCoords?: { lat: number; lng: number } | null,
+): Promise<void> {
+  const path = `orders/${orderId}`;
+  const actor = getCurrentActorInfo();
+  try {
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'orders', orderId);
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) return;
+
+      const existingOrder = orderSnap.data() as Omit<OrderRecord, 'id'>;
+      const existingCourierId = (existingOrder.courierId || '').trim();
+      const existingCourierEmail = (existingOrder.courierEmail || '').trim().toLowerCase();
+      const existingCourierName = (existingOrder.courierName || actor.name || 'Entregador').trim();
+
+      const completionDateKey = getBrasiliaDateKey();
+      const dailyKey = existingCourierId ? `${existingCourierId}__${completionDateKey}` : '';
+      const canGrantFinance =
+        nextStatus === 'completed' &&
+        existingOrder.deliveryType === 'delivery' &&
+        Boolean(existingCourierId) &&
+        existingCourierEmail.length >= 3;
+
+      const ledgerRef = doc(db, 'courierDeliveryLedgers', orderId);
+      const stipendRef = dailyKey ? doc(db, 'courierDailyStipends', dailyKey) : null;
+      const benefitRef = dailyKey ? doc(db, 'courierAcaiBenefits', dailyKey) : null;
+
+      const ledgerSnap = canGrantFinance ? await tx.get(ledgerRef) : null;
+      const stipendSnap = canGrantFinance && stipendRef ? await tx.get(stipendRef) : null;
+      const benefitSnap = canGrantFinance && benefitRef ? await tx.get(benefitRef) : null;
+
+      const updatePayload: Record<string, unknown> = {
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      };
+      if (
+        nextStatus === 'delivering' &&
+        initialCoords &&
+        Number.isFinite(initialCoords.lat) &&
+        Number.isFinite(initialCoords.lng)
+      ) {
+        updatePayload.courierLat = Number(initialCoords.lat.toFixed(6));
+        updatePayload.courierLng = Number(initialCoords.lng.toFixed(6));
+        updatePayload.courierLocationUpdatedAt = new Date().toISOString().slice(0, 40);
+      }
+
+      tx.update(orderRef, updatePayload);
+
+      if (canGrantFinance && stipendRef && benefitRef) {
+        const orderCodeSafe = (existingOrder.orderCode || orderId.slice(-4)).slice(0, 20);
+        const nowIso = new Date().toISOString().slice(0, 40);
+
+        if (ledgerSnap && !ledgerSnap.exists()) {
+          tx.set(ledgerRef, {
+            orderId,
+            orderCode: orderCodeSafe,
+            courierId: existingCourierId.slice(0, 128),
+            courierName: existingCourierName.slice(0, 120),
+            courierEmail: existingCourierEmail.slice(0, 160),
+            dateKey: completionDateKey,
+            amountCents: DELIVERY_FEE_CENTS,
+            status: 'active',
+            customerName: (existingOrder.customerName || '').slice(0, 120),
+            neighborhood: (existingOrder.neighborhood || '').slice(0, 120),
+            city: (existingOrder.city || '').slice(0, 100),
+            deliveredAt: nowIso,
+            createdByEmail: actor.email.slice(0, 160),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(doc(db, 'courierFinanceAudits', makeAuditId('aud_del')), {
+            entityType: 'delivery_ledger',
+            entityId: orderId,
+            action: 'delivery_recorded',
+            courierId: existingCourierId.slice(0, 128),
+            courierName: existingCourierName.slice(0, 120),
+            courierEmail: existingCourierEmail.slice(0, 160),
+            dateKey: completionDateKey,
+            amountCents: DELIVERY_FEE_CENTS,
+            description: `Entrega concluída pelo entregador (#${orderCodeSafe}): +${formatCents(DELIVERY_FEE_CENTS)}.`,
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorName: actor.name,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        if (stipendSnap && !stipendSnap.exists()) {
+          tx.set(stipendRef, {
+            courierId: existingCourierId.slice(0, 128),
+            courierName: existingCourierName.slice(0, 120),
+            courierEmail: existingCourierEmail.slice(0, 160),
+            dateKey: completionDateKey,
+            amountCents: DAILY_STIPEND_CENTS,
+            status: 'active',
+            triggerOrderId: orderId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(doc(db, 'courierFinanceAudits', makeAuditId('aud_stp')), {
+            entityType: 'stipend',
+            entityId: dailyKey,
+            action: 'stipend_granted',
+            courierId: existingCourierId.slice(0, 128),
+            courierName: existingCourierName.slice(0, 120),
+            courierEmail: existingCourierEmail.slice(0, 160),
+            dateKey: completionDateKey,
+            amountCents: DAILY_STIPEND_CENTS,
+            description: `Ajuda de custo diária (${completionDateKey}): +${formatCents(DAILY_STIPEND_CENTS)}.`,
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorName: actor.name,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        if (benefitSnap && !benefitSnap.exists()) {
+          tx.set(benefitRef, {
+            courierId: existingCourierId.slice(0, 128),
+            courierName: existingCourierName.slice(0, 120),
+            courierEmail: existingCourierEmail.slice(0, 160),
+            dateKey: completionDateKey,
+            volumeMl: ACAI_BENEFIT_ML,
+            estimatedCostCents: 0,
+            status: 'available',
+            triggerOrderId: orderId,
+            releasedAt: '',
+            releasedByEmail: '',
+            releasedByName: '',
+            notes: '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(doc(db, 'courierFinanceAudits', makeAuditId('aud_acai')), {
+            entityType: 'acai_benefit',
+            entityId: dailyKey,
+            action: 'acai_granted',
+            courierId: existingCourierId.slice(0, 128),
+            courierName: existingCourierName.slice(0, 120),
+            courierEmail: existingCourierEmail.slice(0, 160),
+            dateKey: completionDateKey,
+            amountCents: 0,
+            description: `Benefício diário de 1 açaí de ${ACAI_BENEFIT_ML} ml (${completionDateKey}) liberado.`,
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorName: actor.name,
+            createdAt: serverTimestamp(),
+          });
+        }
+      }
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// --- Courier Financial & Payment Subscriptions & Operations ---
+
+export function subscribeCourierDeliveryLedgers(
+  onData: (items: CourierDeliveryLedger[]) => void,
+  courierEmailFilter?: string,
+  onErr?: (err: unknown) => void,
+): Unsubscribe {
+  const normalized = courierEmailFilter?.trim().toLowerCase();
+  const q = normalized
+    ? query(
+        collection(db, 'courierDeliveryLedgers'),
+        where('courierEmail', '==', normalized),
+        limit(400),
+      )
+    : query(collection(db, 'courierDeliveryLedgers'), limit(500));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<CourierDeliveryLedger, 'id'>),
+        }))
+        .sort((a, b) => b.dateKey.localeCompare(a.dateKey) || b.deliveredAt.localeCompare(a.deliveredAt));
+      onData(items);
+    },
+    (error) => {
+      if (onErr) onErr(error);
+      else handleFirestoreError(error, OperationType.LIST, 'courierDeliveryLedgers');
+    },
+  );
+}
+
+export function subscribeCourierDailyStipends(
+  onData: (items: CourierDailyStipend[]) => void,
+  courierEmailFilter?: string,
+  onErr?: (err: unknown) => void,
+): Unsubscribe {
+  const normalized = courierEmailFilter?.trim().toLowerCase();
+  const q = normalized
+    ? query(
+        collection(db, 'courierDailyStipends'),
+        where('courierEmail', '==', normalized),
+        limit(400),
+      )
+    : query(collection(db, 'courierDailyStipends'), limit(500));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<CourierDailyStipend, 'id'>),
+        }))
+        .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+      onData(items);
+    },
+    (error) => {
+      if (onErr) onErr(error);
+      else handleFirestoreError(error, OperationType.LIST, 'courierDailyStipends');
+    },
+  );
+}
+
+export function subscribeCourierAcaiBenefits(
+  onData: (items: CourierAcaiBenefit[]) => void,
+  courierEmailFilter?: string,
+  onErr?: (err: unknown) => void,
+): Unsubscribe {
+  const normalized = courierEmailFilter?.trim().toLowerCase();
+  const q = normalized
+    ? query(
+        collection(db, 'courierAcaiBenefits'),
+        where('courierEmail', '==', normalized),
+        limit(400),
+      )
+    : query(collection(db, 'courierAcaiBenefits'), limit(500));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<CourierAcaiBenefit, 'id'>),
+        }))
+        .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+      onData(items);
+    },
+    (error) => {
+      if (onErr) onErr(error);
+      else handleFirestoreError(error, OperationType.LIST, 'courierAcaiBenefits');
+    },
+  );
+}
+
+export function subscribeCourierPayments(
+  onData: (items: CourierPayment[]) => void,
+  courierEmailFilter?: string,
+  onErr?: (err: unknown) => void,
+): Unsubscribe {
+  const normalized = courierEmailFilter?.trim().toLowerCase();
+  const q = normalized
+    ? query(
+        collection(db, 'courierPayments'),
+        where('courierEmail', '==', normalized),
+        limit(400),
+      )
+    : query(collection(db, 'courierPayments'), limit(500));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<CourierPayment, 'id'>),
+        }))
+        .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate));
+      onData(items);
+    },
+    (error) => {
+      if (onErr) onErr(error);
+      else handleFirestoreError(error, OperationType.LIST, 'courierPayments');
+    },
+  );
+}
+
+export function subscribeCourierDailyClosings(
+  onData: (items: CourierDailyClosing[]) => void,
+  onErr?: (err: unknown) => void,
+): Unsubscribe {
+  const q = query(collection(db, 'courierDailyClosings'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<CourierDailyClosing, 'id'>),
+        }))
+        .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+      onData(items);
+    },
+    (error) => {
+      if (onErr) onErr(error);
+      else handleFirestoreError(error, OperationType.LIST, 'courierDailyClosings');
+    },
+  );
+}
+
+export function subscribeCourierFinanceAudits(
+  onData: (items: CourierFinanceAudit[]) => void,
+  courierEmailFilter?: string,
+  onErr?: (err: unknown) => void,
+): Unsubscribe {
+  const normalized = courierEmailFilter?.trim().toLowerCase();
+  const q = normalized
+    ? query(
+        collection(db, 'courierFinanceAudits'),
+        where('courierEmail', '==', normalized),
+        limit(200),
+      )
+    : query(collection(db, 'courierFinanceAudits'), limit(300));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<CourierFinanceAudit, 'id'>),
+        }))
+        .sort((a, b) => {
+          const aSec = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+          const bSec = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+          return bSec - aSec;
+        });
+      onData(items);
+    },
+    (error) => {
+      if (onErr) onErr(error);
+      else handleFirestoreError(error, OperationType.LIST, 'courierFinanceAudits');
+    },
+  );
+}
+
+export async function recordCourierPayment(params: {
+  courierId: string;
+  courierName: string;
+  courierEmail: string;
+  amountCents: number;
+  paymentDate: string;
+  paymentMethod: CourierPaymentMethod;
+  notes: string;
+  closingId?: string;
+  idempotencyKey: string;
+  actor: { uid: string; email: string; name: string };
+}): Promise<string> {
+  const cleanKey = params.idempotencyKey
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 120);
+  if (cleanKey.length < 6) {
+    throw new Error('Chave de controle do pagamento inválida.');
+  }
+  const amountCents = Math.round(Number(params.amountCents) || 0);
+  if (amountCents < 1) {
+    throw new Error('Informe um valor de pagamento maior que zero.');
+  }
+  const paymentId = `pay_${cleanKey}`;
+  const path = `courierPayments/${paymentId}`;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const payRef = doc(db, 'courierPayments', paymentId);
+      const existingSnap = await tx.get(payRef);
+      if (existingSnap.exists()) {
+        throw new Error(
+          'DUPLICATE_PAYMENT:Este pagamento já foi registrado anteriormente (proteção contra duplicidade).',
+        );
+      }
+
+      const dateKey = getBrasiliaDateKey(params.paymentDate);
+      const courierEmail = params.courierEmail.trim().toLowerCase().slice(0, 160);
+      const courierName = params.courierName.trim().slice(0, 120);
+
+      tx.set(payRef, {
+        courierId: params.courierId.slice(0, 128),
+        courierName,
+        courierEmail,
+        amountCents,
+        paymentDate: dateKey,
+        paymentMethod: params.paymentMethod,
+        notes: params.notes.trim().slice(0, 300),
+        closingId: (params.closingId || '').trim().slice(0, 128),
+        idempotencyKey: cleanKey,
+        recordedByUid: params.actor.uid.slice(0, 128),
+        recordedByEmail: params.actor.email.trim().toLowerCase().slice(0, 160),
+        recordedByName: params.actor.name.trim().slice(0, 120),
+        status: 'confirmed',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(doc(db, 'courierFinanceAudits', makeAuditId('aud_pay')), {
+        entityType: 'payment',
+        entityId: paymentId,
+        action: 'payment_recorded',
+        courierId: params.courierId.slice(0, 128),
+        courierName,
+        courierEmail,
+        dateKey,
+        amountCents,
+        description: `Pagamento registrado (${formatCents(amountCents)}) via ${params.paymentMethod.toUpperCase()}${params.notes ? ` — ${params.notes.trim()}` : ''}.`,
+        actorUid: params.actor.uid.slice(0, 128),
+        actorEmail: params.actor.email.trim().toLowerCase().slice(0, 160),
+        actorName: params.actor.name.trim().slice(0, 120),
+        createdAt: serverTimestamp(),
+      });
+    });
+
+    return paymentId;
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('DUPLICATE_PAYMENT:')) {
+      throw new Error(error.message.replace('DUPLICATE_PAYMENT:', ''));
+    }
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function reverseCourierPayment(params: {
+  paymentId: string;
+  reason: string;
+  actor: { uid: string; email: string; name: string };
+}): Promise<void> {
+  const path = `courierPayments/${params.paymentId}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const payRef = doc(db, 'courierPayments', params.paymentId);
+      const paySnap = await tx.get(payRef);
+      if (!paySnap.exists()) return;
+      const existingPay = paySnap.data() as CourierPayment;
+      if (existingPay.status === 'reversed') return;
+
+      tx.update(payRef, {
+        status: 'reversed',
+        notes: `${existingPay.notes ? `${existingPay.notes} | ` : ''}Estornado: ${params.reason.trim()}`.slice(0, 300),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(doc(db, 'courierFinanceAudits', makeAuditId('aud_rev')), {
+        entityType: 'payment',
+        entityId: params.paymentId,
+        action: 'admin_adjustment',
+        courierId: existingPay.courierId,
+        courierName: existingPay.courierName,
+        courierEmail: existingPay.courierEmail,
+        dateKey: existingPay.paymentDate,
+        amountCents: -existingPay.amountCents,
+        description: `Estorno administrativo de pagamento (${formatCents(existingPay.amountCents)}): ${params.reason.trim()}.`,
+        actorUid: params.actor.uid.slice(0, 128),
+        actorEmail: params.actor.email.trim().toLowerCase().slice(0, 160),
+        actorName: params.actor.name.trim().slice(0, 120),
+        createdAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateAcaiBenefitStatus(params: {
+  benefitId: string;
+  status: AcaiBenefitStatus;
+  estimatedCostCents: number;
+  notes: string;
+  actor: { uid: string; email: string; name: string };
+}): Promise<void> {
+  const path = `courierAcaiBenefits/${params.benefitId}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const benRef = doc(db, 'courierAcaiBenefits', params.benefitId);
+      const benSnap = await tx.get(benRef);
+      if (!benSnap.exists()) return;
+      const existingBen = benSnap.data() as CourierAcaiBenefit;
+
+      const nowIso = new Date().toISOString().slice(0, 40);
+      const costCents = Math.max(0, Math.min(100000, Math.round(params.estimatedCostCents || 0)));
+
+      tx.update(benRef, {
+        status: params.status,
+        estimatedCostCents: costCents,
+        notes: params.notes.trim().slice(0, 300),
+        releasedAt: params.status === 'delivered' ? existingBen.releasedAt || nowIso : params.status === 'available' ? '' : nowIso,
+        releasedByEmail: params.actor.email.trim().toLowerCase().slice(0, 160),
+        releasedByName: params.actor.name.trim().slice(0, 120),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(doc(db, 'courierFinanceAudits', makeAuditId('aud_ben')), {
+        entityType: 'acai_benefit',
+        entityId: params.benefitId,
+        action: 'acai_status_changed',
+        courierId: existingBen.courierId,
+        courierName: existingBen.courierName,
+        courierEmail: existingBen.courierEmail,
+        dateKey: existingBen.dateKey,
+        amountCents: costCents,
+        description: `Benefício de açaí 30 ml (${existingBen.dateKey}) marcado como "${params.status}" · Custo loja: ${formatCents(costCents)}.`,
+        actorUid: params.actor.uid.slice(0, 128),
+        actorEmail: params.actor.email.trim().toLowerCase().slice(0, 160),
+        actorName: params.actor.name.trim().slice(0, 120),
+        createdAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveDailyClosing(
+  closing: Omit<CourierDailyClosing, 'createdAt' | 'updatedAt'>,
+  actor: { uid: string; email: string; name: string },
+): Promise<void> {
+  const path = `courierDailyClosings/${closing.dateKey}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const closingRef = doc(db, 'courierDailyClosings', closing.dateKey);
+      const existingSnap = await tx.get(closingRef);
+      const createdAtValue =
+        existingSnap.exists() && existingSnap.data().createdAt
+          ? existingSnap.data().createdAt
+          : serverTimestamp();
+
+      tx.set(closingRef, {
+        dateKey: closing.dateKey,
+        closedAt: closing.closedAt.slice(0, 40),
+        closedByUid: actor.uid.slice(0, 128),
+        closedByEmail: actor.email.trim().toLowerCase().slice(0, 160),
+        closedByName: actor.name.trim().slice(0, 120),
+        totalDeliveries: Math.max(0, Math.round(closing.totalDeliveries)),
+        totalDeliveryPayCents: Math.max(0, Math.round(closing.totalDeliveryPayCents)),
+        totalStipendCents: Math.max(0, Math.round(closing.totalStipendCents)),
+        totalDueCents: Math.max(0, Math.round(closing.totalDueCents)),
+        totalPaidCents: Math.max(0, Math.round(closing.totalPaidCents)),
+        totalPendingCents: Math.max(0, Math.round(closing.totalPendingCents)),
+        totalAcaiBenefits: Math.max(0, Math.round(closing.totalAcaiBenefits)),
+        courierSummaries: closing.courierSummaries.slice(0, 100),
+        notes: closing.notes.trim().slice(0, 300),
+        createdAt: createdAtValue,
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(doc(db, 'courierFinanceAudits', makeAuditId('aud_cls')), {
+        entityType: 'daily_closing',
+        entityId: closing.dateKey,
+        action: 'daily_closing',
+        courierId: '',
+        courierName: 'Fechamento da Loja',
+        courierEmail: '',
+        dateKey: closing.dateKey,
+        amountCents: Math.round(closing.totalDueCents),
+        description: `Fechamento diário (${closing.dateKey}) registrado: ${closing.totalDeliveries} entrega(s), devido no dia ${formatCents(closing.totalDueCents)}, pendente geral ${formatCents(closing.totalPendingCents)}.`,
+        actorUid: actor.uid.slice(0, 128),
+        actorEmail: actor.email.trim().toLowerCase().slice(0, 160),
+        actorName: actor.name.trim().slice(0, 120),
+        createdAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function recordAdminLedgerAdjustment(params: {
+  ledgerId: string;
+  nextStatus: LedgerStatus;
+  nextAmountCents: number;
+  reason: string;
+  actor: { uid: string; email: string; name: string };
+}): Promise<void> {
+  const path = `courierDeliveryLedgers/${params.ledgerId}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const ledgerRef = doc(db, 'courierDeliveryLedgers', params.ledgerId);
+      const ledgerSnap = await tx.get(ledgerRef);
+      if (!ledgerSnap.exists()) return;
+      const existingLedger = ledgerSnap.data() as CourierDeliveryLedger;
+
+      const safeAmount = Math.max(0, Math.min(1000000, Math.round(params.nextAmountCents)));
+      tx.update(ledgerRef, {
+        status: params.nextStatus,
+        amountCents: safeAmount,
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(doc(db, 'courierFinanceAudits', makeAuditId('aud_adj')), {
+        entityType: 'delivery_ledger',
+        entityId: params.ledgerId,
+        action: 'admin_adjustment',
+        courierId: existingLedger.courierId,
+        courierName: existingLedger.courierName,
+        courierEmail: existingLedger.courierEmail,
+        dateKey: existingLedger.dateKey,
+        amountCents: safeAmount - existingLedger.amountCents,
+        description: `Correção administrativa (#${existingLedger.orderCode}): status "${params.nextStatus}", valor ${formatCents(safeAmount)}. Motivo: ${params.reason.trim()}.`,
+        actorUid: params.actor.uid.slice(0, 128),
+        actorEmail: params.actor.email.trim().toLowerCase().slice(0, 160),
+        actorName: params.actor.name.trim().slice(0, 120),
+        createdAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function backfillCompletedOrdersToFinance(
+  couriers: Courier[],
+  actor: { uid: string; email: string; name: string },
+): Promise<{ checkedOrders: number; createdLedgers: number }> {
+  const path = 'orders';
+  try {
+    const ordersSnap = await getDocs(
+      query(collection(db, 'orders'), where('status', '==', 'completed'), limit(200)),
+    );
+    const courierById = new Map(couriers.map((c) => [c.id, c]));
+    let createdLedgers = 0;
+
+    for (const orderDoc of ordersSnap.docs) {
+      const ord = orderDoc.data() as Omit<OrderRecord, 'id'>;
+      const orderId = orderDoc.id;
+      const courierId = (ord.courierId || '').trim();
+      if (ord.deliveryType !== 'delivery' || !courierId) continue;
+
+      const courierMatch = courierById.get(courierId);
+      const courierEmail = (ord.courierEmail || courierMatch?.email || '').trim().toLowerCase();
+      const courierName = (ord.courierName || courierMatch?.name || '').trim();
+      if (!courierEmail || !courierName) continue;
+
+      const dateKey = getBrasiliaDateKey(ord.updatedAt || ord.createdAt);
+      const dailyKey = `${courierId}__${dateKey}`;
+
+      const createdThis = await runTransaction(db, async (tx) => {
+        const ledgerRef = doc(db, 'courierDeliveryLedgers', orderId);
+        const stipendRef = doc(db, 'courierDailyStipends', dailyKey);
+        const benefitRef = doc(db, 'courierAcaiBenefits', dailyKey);
+
+        const [ledgerSnap, stipendSnap, benefitSnap] = await Promise.all([
+          tx.get(ledgerRef),
+          tx.get(stipendRef),
+          tx.get(benefitRef),
+        ]);
+
+        if (ledgerSnap.exists()) {
+          return false;
+        }
+
+        const orderCodeSafe = (ord.orderCode || orderId.slice(-4)).slice(0, 20);
+        tx.set(ledgerRef, {
+          orderId,
+          orderCode: orderCodeSafe,
+          courierId: courierId.slice(0, 128),
+          courierName: courierName.slice(0, 120),
+          courierEmail: courierEmail.slice(0, 160),
+          dateKey,
+          amountCents: DELIVERY_FEE_CENTS,
+          status: 'active',
+          customerName: (ord.customerName || '').slice(0, 120),
+          neighborhood: (ord.neighborhood || '').slice(0, 120),
+          city: (ord.city || '').slice(0, 100),
+          deliveredAt: new Date().toISOString().slice(0, 40),
+          createdByEmail: actor.email.trim().toLowerCase().slice(0, 160),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (!stipendSnap.exists()) {
+          tx.set(stipendRef, {
+            courierId: courierId.slice(0, 128),
+            courierName: courierName.slice(0, 120),
+            courierEmail: courierEmail.slice(0, 160),
+            dateKey,
+            amountCents: DAILY_STIPEND_CENTS,
+            status: 'active',
+            triggerOrderId: orderId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        if (!benefitSnap.exists()) {
+          tx.set(benefitRef, {
+            courierId: courierId.slice(0, 128),
+            courierName: courierName.slice(0, 120),
+            courierEmail: courierEmail.slice(0, 160),
+            dateKey,
+            volumeMl: ACAI_BENEFIT_ML,
+            estimatedCostCents: 0,
+            status: 'available',
+            triggerOrderId: orderId,
+            releasedAt: '',
+            releasedByEmail: '',
+            releasedByName: '',
+            notes: '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        tx.set(doc(db, 'courierFinanceAudits', makeAuditId('aud_sync')), {
+          entityType: 'delivery_ledger',
+          entityId: orderId,
+          action: 'delivery_recorded',
+          courierId: courierId.slice(0, 128),
+          courierName: courierName.slice(0, 120),
+          courierEmail: courierEmail.slice(0, 160),
+          dateKey,
+          amountCents: DELIVERY_FEE_CENTS,
+          description: `Sincronização histórica da entrega #${orderCodeSafe} (${dateKey}): +${formatCents(DELIVERY_FEE_CENTS)}.`,
+          actorUid: actor.uid.slice(0, 128),
+          actorEmail: actor.email.trim().toLowerCase().slice(0, 160),
+          actorName: actor.name.trim().slice(0, 120),
+          createdAt: serverTimestamp(),
+        });
+
+        return true;
+      });
+
+      if (createdThis) {
+        createdLedgers += 1;
+      }
+    }
+
+    return { checkedOrders: ordersSnap.size, createdLedgers };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function syncHistoricalFirstPurchaseClaims(
+  orders: OrderRecord[],
+): Promise<{ syncedCount: number }> {
+  let syncedCount = 0;
+  const seenPhones = new Set<string>();
+  const validChronological = orders
+    .filter((o) => o.status !== 'cancelled')
+    .slice()
+    .reverse();
+
+  for (const ord of validChronological) {
+    const phoneKey = normalizeCanonicalPhone(ord.normalizedPhone || ord.customerPhone);
+    if (!phoneKey || seenPhones.has(phoneKey)) continue;
+    seenPhones.add(phoneKey);
+
+    try {
+      const claimRef = doc(db, 'firstPurchaseClaims', phoneKey);
+      const snap = await getDoc(claimRef);
+      if (!snap.exists()) {
+        await setDoc(claimRef, {
+          claimType: 'phone',
+          phoneKey,
+          customerUid: ord.customerUid ?? null,
+          orderId: ord.id,
+          orderCode: (ord.orderCode || ord.id.slice(-4)).slice(0, 20),
+          discountAppliedCents: Math.max(0, Math.round((Number(ord.firstPurchaseDiscount) || 0) * 100)),
+          status: 'active',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        syncedCount += 1;
+      }
+
+      if (ord.customerUid) {
+        const uidRef = doc(db, 'firstPurchaseClaims', `uid_${ord.customerUid}`);
+        const uidSnap = await getDoc(uidRef);
+        if (!uidSnap.exists()) {
+          await setDoc(uidRef, {
+            claimType: 'uid',
+            phoneKey,
+            customerUid: ord.customerUid,
+            orderId: ord.id,
+            orderCode: (ord.orderCode || ord.id.slice(-4)).slice(0, 20),
+            discountAppliedCents: Math.max(0, Math.round((Number(ord.firstPurchaseDiscount) || 0) * 100)),
+            status: 'active',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    } catch {
+      // Ignore individual claim sync failures so admin view remains smooth
+    }
+  }
+
+  return { syncedCount };
+}
+

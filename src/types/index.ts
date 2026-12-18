@@ -11,6 +11,7 @@ export interface StoreSettings {
   storeTagline: string;
   logoUrl: string;
   heroBannerUrl: string;
+  heroCarouselProductIds: string[];
   heroTitle: string;
   heroSubtitle: string;
   heroPrimaryCta: string;
@@ -43,6 +44,10 @@ export interface StoreSettings {
   clearCancelledOrderValues: boolean;
   autoAssignCourier: boolean;
   autoOpenCourierWhatsApp: boolean;
+  firstPurchaseDiscountEnabled?: boolean;
+  firstPurchaseDiscountType?: 'percentage' | 'fixed';
+  firstPurchaseDiscountValue?: number;
+  firstPurchaseAllowStackWithCoupon?: boolean;
 }
 
 export interface Category {
@@ -99,6 +104,7 @@ export interface Promotion {
   couponCode: string | null;
   expiresAt: string | null;
   active: boolean;
+  isFirstPurchaseOnly?: boolean;
 }
 
 export interface DeliveryZone {
@@ -124,6 +130,7 @@ export interface CartItem {
 
 export type DeliveryType = 'delivery' | 'pickup';
 export type OrderStatus = 'pending' | 'preparing' | 'delivering' | 'completed' | 'cancelled';
+export type CustomerPurchaseType = 'first_purchase' | 'recurrent';
 
 export interface OrderItemPayload {
   productId: string;
@@ -143,6 +150,8 @@ export interface OrderRecord {
   customerUid: string | null;
   customerName: string;
   customerPhone: string;
+  normalizedPhone?: string;
+  customerType?: CustomerPurchaseType;
   deliveryType: DeliveryType;
   cep: string;
   street: string;
@@ -158,7 +167,12 @@ export interface OrderRecord {
   items: OrderItemPayload[];
   subtotal: number;
   deliveryFee: number;
+  otherFees?: number;
   discount: number;
+  firstPurchaseDiscount?: number;
+  couponDiscount?: number;
+  discountTypeLabel?: string;
+  appliedPromoId?: string | null;
   total: number;
   promoCode: string;
   status: OrderStatus;
@@ -168,6 +182,22 @@ export interface OrderRecord {
   courierPhone?: string;
   courierEmail?: string;
   courierNotifiedAt?: string;
+  courierLat?: number | null;
+  courierLng?: number | null;
+  courierLocationUpdatedAt?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FirstPurchaseClaim {
+  id: string;
+  claimType: 'phone' | 'uid';
+  phoneKey: string;
+  customerUid: string | null;
+  orderId: string;
+  orderCode: string;
+  discountAppliedCents: number;
+  status: 'active' | 'released';
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -223,3 +253,184 @@ export interface Courier {
 }
 
 export type AppTab = 'home' | 'menu' | 'promotions' | 'cart' | 'account' | 'admin' | 'courier';
+
+export type LedgerStatus = 'active' | 'voided';
+export type AcaiBenefitStatus = 'available' | 'delivered' | 'not_withdrawn';
+export type CourierPaymentMethod = 'pix' | 'cash' | 'bank_transfer' | 'other';
+export type CourierPaymentStatus = 'confirmed' | 'reversed';
+export type CourierBalanceStatus = 'paid' | 'partial' | 'pending' | 'none';
+export type FinanceReportPreset =
+  | 'today'
+  | 'yesterday'
+  | 'last7'
+  | 'thisMonth'
+  | 'lastMonth'
+  | 'custom';
+
+export interface CourierDeliveryLedger {
+  id: string; // == orderId (prevents duplicate entry per order)
+  orderId: string;
+  orderCode: string;
+  courierId: string;
+  courierName: string;
+  courierEmail: string;
+  dateKey: string; // YYYY-MM-DD (Brasilia)
+  amountCents: number; // 700 = R$ 7,00
+  status: LedgerStatus;
+  customerName: string;
+  neighborhood: string;
+  city: string;
+  deliveredAt: string;
+  createdByEmail: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CourierDailyStipend {
+  id: string; // == `${courierId}__${dateKey}` (prevents duplicate daily stipend)
+  courierId: string;
+  courierName: string;
+  courierEmail: string;
+  dateKey: string; // YYYY-MM-DD (Brasilia)
+  amountCents: number; // 3000 = R$ 30,00
+  status: LedgerStatus;
+  triggerOrderId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CourierAcaiBenefit {
+  id: string; // == `${courierId}__${dateKey}` (prevents duplicate daily benefit)
+  courierId: string;
+  courierName: string;
+  courierEmail: string;
+  dateKey: string; // YYYY-MM-DD (Brasilia)
+  volumeMl: number; // 30 ml
+  estimatedCostCents: number; // store product cost tracked separately
+  status: AcaiBenefitStatus;
+  triggerOrderId: string;
+  releasedAt: string;
+  releasedByEmail: string;
+  releasedByName: string;
+  notes: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CourierPayment {
+  id: string;
+  courierId: string;
+  courierName: string;
+  courierEmail: string;
+  amountCents: number;
+  paymentDate: string; // YYYY-MM-DD (Brasilia)
+  paymentMethod: CourierPaymentMethod;
+  notes: string;
+  closingId: string;
+  idempotencyKey: string;
+  recordedByUid: string;
+  recordedByEmail: string;
+  recordedByName: string;
+  status: CourierPaymentStatus;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CourierDailyClosingSummary {
+  courierId: string;
+  courierName: string;
+  courierEmail: string;
+  deliveriesCount: number;
+  deliveryPayCents: number;
+  stipendCents: number;
+  totalDueCents: number;
+  paidCents: number;
+  pendingCents: number;
+  acaiBenefitStatus: AcaiBenefitStatus | 'none';
+  paymentStatus: CourierBalanceStatus;
+}
+
+export interface CourierDailyClosing {
+  id: string; // == dateKey YYYY-MM-DD
+  dateKey: string;
+  closedAt: string;
+  closedByUid: string;
+  closedByEmail: string;
+  closedByName: string;
+  totalDeliveries: number;
+  totalDeliveryPayCents: number;
+  totalStipendCents: number;
+  totalDueCents: number;
+  totalPaidCents: number;
+  totalPendingCents: number;
+  totalAcaiBenefits: number;
+  courierSummaries: CourierDailyClosingSummary[];
+  notes: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type FinanceAuditAction =
+  | 'delivery_recorded'
+  | 'stipend_granted'
+  | 'acai_granted'
+  | 'acai_status_changed'
+  | 'payment_recorded'
+  | 'daily_closing'
+  | 'admin_adjustment';
+
+export interface CourierFinanceAudit {
+  id: string;
+  entityType: 'delivery_ledger' | 'stipend' | 'acai_benefit' | 'payment' | 'daily_closing';
+  entityId: string;
+  action: FinanceAuditAction;
+  courierId: string;
+  courierName: string;
+  courierEmail: string;
+  dateKey: string;
+  amountCents: number;
+  description: string;
+  actorUid: string;
+  actorEmail: string;
+  actorName: string;
+  createdAt?: unknown;
+}
+
+export interface CourierFinanceRow {
+  courierId: string;
+  courierName: string;
+  courierEmail: string;
+  deliveriesCount: number;
+  deliveryPayCents: number;
+  stipendDaysCount: number;
+  stipendCents: number;
+  acaiCount: number;
+  acaiAvailableCount: number;
+  acaiDeliveredCount: number;
+  acaiNotWithdrawnCount: number;
+  acaiStoreCostCents: number;
+  periodDueCents: number;
+  periodPaidCents: number;
+  lifetimeDueCents: number;
+  lifetimePaidCents: number;
+  lifetimePendingCents: number;
+  paymentStatus: CourierBalanceStatus;
+}
+
+export interface StoreFinanceOverview {
+  totalDeliveries: number;
+  totalDeliveryPayCents: number;
+  totalStipendCents: number;
+  totalAcaiBenefits: number;
+  totalAcaiAvailable: number;
+  totalAcaiDelivered: number;
+  totalAcaiNotWithdrawn: number;
+  totalAcaiStoreCostCents: number;
+  totalGeneralExpensesCents: number;
+  totalPaidPeriodCents: number;
+  totalLifetimeDueCents: number;
+  totalLifetimePaidCents: number;
+  totalLifetimePendingCents: number;
+  rows: CourierFinanceRow[];
+}
+

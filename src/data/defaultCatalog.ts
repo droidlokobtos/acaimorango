@@ -77,6 +77,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   storeTagline: 'Delivery no Rio Grande do Sul',
   logoUrl: '',
   heroBannerUrl: '',
+  heroCarouselProductIds: [],
   heroTitle: 'Monte seu açaí do seu jeito.',
   heroSubtitle: '',
   heroPrimaryCta: 'Montar Meu Açaí',
@@ -109,6 +110,10 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   clearCancelledOrderValues: false,
   autoAssignCourier: true,
   autoOpenCourierWhatsApp: false,
+  firstPurchaseDiscountEnabled: false,
+  firstPurchaseDiscountType: 'percentage',
+  firstPurchaseDiscountValue: 0,
+  firstPurchaseAllowStackWithCoupon: false,
 };
 
 export const DEFAULT_CATEGORIES: Category[] = [

@@ -8,6 +8,12 @@ import type {
   Promotion,
   Topping,
 } from '../types/index.ts';
+import {
+  calculatePromotionDiscountCents,
+  fromCents,
+  isPromotionExpired,
+  toCents,
+} from './discountEngine.ts';
 
 export function formatCurrency(value: number): string {
   return value.toLocaleString('pt-BR', {
@@ -138,17 +144,13 @@ export function calculatePromoDiscount(
   appliedPromotion: Promotion | null,
 ): number {
   if (!appliedPromotion || !appliedPromotion.active) return 0;
-  if (appliedPromotion.expiresAt) {
-    const today = new Date().toISOString().slice(0, 10);
-    if (appliedPromotion.expiresAt < today) return 0;
-  }
-  if (appliedPromotion.discountType === 'percentage') {
-    return Number(((subtotal * appliedPromotion.discountValue) / 100).toFixed(2));
-  }
-  if (appliedPromotion.discountType === 'fixed') {
-    return Math.min(subtotal, Number(appliedPromotion.discountValue.toFixed(2)));
-  }
-  return 0;
+  if (isPromotionExpired(appliedPromotion)) return 0;
+  if (subtotal <= 0) return 0;
+  const { discountCents } = calculatePromotionDiscountCents(
+    [{ productId: appliedPromotion.productId || 'cart', quantity: 1, unitPrice: subtotal }],
+    appliedPromotion,
+  );
+  return fromCents(Math.min(toCents(subtotal), discountCents));
 }
 
 export function normalizePhoneForWhatsApp(rawPhone: string): string {
@@ -185,7 +187,9 @@ export interface WhatsAppMessageParams {
   items: CartItem[];
   subtotal: number;
   deliveryFee: number;
+  otherFees?: number;
   discount: number;
+  discountTypeLabel?: string;
   total: number;
   promoCode: string;
   neighborhoodOutsideZone: boolean;
@@ -246,38 +250,84 @@ export function buildWhatsAppOrderMessage(params: WhatsAppMessageParams): string
 
   lines.push('');
   lines.push('---');
-  lines.push(`Subtotal: ${formatCurrency(params.subtotal)}`);
-  if (params.deliveryType === 'pickup') {
-    lines.push('Entrega: Retirada (R$ 0,00)');
-  } else if (params.neighborhoodOutsideZone) {
-    lines.push('Entrega: A consultar disponibilidade/taxa pelo WhatsApp');
-  } else {
-    lines.push(`Entrega: ${formatCurrency(params.deliveryFee)}`);
-  }
+  lines.push(`Subtotal dos produtos: ${formatCurrency(params.subtotal)}`);
   if (params.discount > 0) {
-    lines.push(
-      `Desconto${params.promoCode ? ` (${params.promoCode})` : ''}: -${formatCurrency(params.discount)}`,
-    );
+    const label = params.discountTypeLabel || (params.promoCode ? `Cupom ${params.promoCode}` : 'Desconto aplicado');
+    lines.push(`Desconto (${label}): -${formatCurrency(params.discount)}`);
   }
-  lines.push(`TOTAL: ${formatCurrency(params.total)}`);
+  if (params.deliveryType === 'pickup') {
+    lines.push('Taxa de entrega: Retirada (R$ 0,00)');
+  } else if (params.neighborhoodOutsideZone) {
+    lines.push('Taxa de entrega: A consultar disponibilidade/taxa pelo WhatsApp');
+  } else {
+    lines.push(`Taxa de entrega: ${formatCurrency(params.deliveryFee)}`);
+  }
+  if ((params.otherFees ?? 0) > 0) {
+    lines.push(`Outras taxas: ${formatCurrency(params.otherFees || 0)}`);
+  }
+  lines.push(`TOTAL FINAL: ${formatCurrency(params.total)}`);
   lines.push('');
   lines.push(`Obrigado por escolher o ${titleName}! 💜`);
 
   return lines.join('\n');
 }
 
-export function buildGoogleMapsAddressUrl(
+export function buildFormattedOrderAddress(
   order: Pick<OrderRecord, 'street' | 'number' | 'neighborhood' | 'city' | 'state' | 'cep'>,
 ): string {
   const parts = [
     order.street && order.number ? `${order.street}, ${order.number}` : order.street,
     order.neighborhood,
-    order.city ? `${order.city} - ${order.state || 'RS'}` : 'RS',
+    order.city ? `${order.city} - ${order.state || 'RS'}` : 'Rio Grande do Sul - RS',
     order.cep,
+    'Brasil',
   ]
     .map((p) => (p || '').trim())
     .filter(Boolean);
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(parts.join(', '))}`;
+  return parts.join(', ');
+}
+
+export function buildGoogleMapsAddressUrl(
+  order: Pick<OrderRecord, 'street' | 'number' | 'neighborhood' | 'city' | 'state' | 'cep'>,
+): string {
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+    buildFormattedOrderAddress(order),
+  )}`;
+}
+
+export function buildGoogleMapsDirectionsUrl(
+  order: Pick<OrderRecord, 'street' | 'number' | 'neighborhood' | 'city' | 'state' | 'cep'>,
+  originCoords?: { lat: number; lng: number } | string | null,
+): string {
+  const destination = encodeURIComponent(buildFormattedOrderAddress(order));
+  let originParam = '';
+  if (typeof originCoords === 'string' && originCoords.trim()) {
+    originParam = `&origin=${encodeURIComponent(originCoords.trim())}`;
+  } else if (
+    originCoords &&
+    typeof originCoords === 'object' &&
+    typeof originCoords.lat === 'number' &&
+    typeof originCoords.lng === 'number'
+  ) {
+    originParam = `&origin=${originCoords.lat},${originCoords.lng}`;
+  }
+  return `https://www.google.com/maps/dir/?api=1${originParam}&destination=${destination}&travelmode=driving`;
+}
+
+export function calculateDistanceMeters(
+  a: { lat: number; lng: number },
+  b: { lat: number; lng: number },
+): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const lat1 = toRad(a.lat);
+  const lat2 = toRad(b.lat);
+  const h =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
 export function buildCourierWhatsAppMessage(
@@ -339,7 +389,14 @@ export function buildCourierWhatsAppMessage(
       lines.push('Troco: Não precisa');
     }
   }
+  if (order.discount > 0) {
+    const discLabel = order.discountTypeLabel || (order.promoCode ? `Cupom ${order.promoCode}` : 'Desconto');
+    lines.push(`Desconto (${discLabel}): -${formatCurrency(order.discount)}`);
+  }
   lines.push(`Taxa de entrega: ${formatCurrency(order.deliveryFee)}`);
+  if ((order.otherFees ?? 0) > 0) {
+    lines.push(`Outras taxas: ${formatCurrency(order.otherFees || 0)}`);
+  }
   lines.push(`*TOTAL A RECEBER: ${formatCurrency(order.total)}*`);
   lines.push('');
   lines.push('Bom trabalho e boa entrega! 💜');

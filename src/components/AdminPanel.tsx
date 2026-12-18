@@ -24,6 +24,7 @@ import {
   Upload,
   UserPlus,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
@@ -84,6 +85,8 @@ import {
   slugify,
 } from '../utils/format.ts';
 import { SafeImage } from './BrandLogo.tsx';
+import { AdminCourierFinance } from './AdminCourierFinance.tsx';
+import { AdminDiscountControls } from './AdminDiscountControls.tsx';
 import { OrderManagerIFood } from './OrderManagerIFood.tsx';
 
 interface AdminPanelProps {
@@ -100,6 +103,7 @@ interface AdminPanelProps {
 type AdminSection =
   | 'gestor'
   | 'couriers'
+  | 'finance'
   | 'city'
   | 'products'
   | 'categories'
@@ -129,6 +133,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const [liveOrders, setLiveOrders] = useState<OrderRecord[]>([]);
   const [statusMessage, setStatusMessage] = useState('');
+  const [actionError, setActionError] = useState('');
   const [busyAction, setBusyAction] = useState(false);
 
   // Settings & Appearance draft
@@ -209,8 +214,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }, [isAdmin]);
 
   const notify = (msg: string) => {
+    setActionError('');
     setStatusMessage(msg);
     setTimeout(() => setStatusMessage(''), 4000);
+  };
+
+  const notifyError = (err: unknown, fallback: string) => {
+    let message = fallback;
+    if (err instanceof Error && err.message) {
+      try {
+        const parsed = JSON.parse(err.message) as { error?: string };
+        if (parsed?.error) {
+          message = parsed.error.includes('Missing or insufficient permissions')
+            ? `Sem permissão para salvar esta alteração (${user?.email || 'usuário'}). Verifique se o e-mail está verificado ou se você está conectado como proprietário/gerente.`
+            : `${fallback} (${parsed.error})`;
+        } else {
+          message = err.message;
+        }
+      } catch {
+        message = err.message;
+      }
+    }
+    setStatusMessage('');
+    setActionError(message);
+    setTimeout(() => setActionError(''), 7000);
   };
 
   const handleImageFileUpload = async (
@@ -345,6 +372,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       await saveStoreSettings(nextSettings);
       await onRefreshCatalog();
       notify('Alterações salvas e aplicadas ao web app!');
+    } catch (err) {
+      notifyError(err, 'Não foi possível salvar as configurações.');
     } finally {
       setBusyAction(false);
     }
@@ -381,6 +410,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           ? `Cidade de atuação definida para ${chosenCity} (RS)!`
           : 'Cidade de atuação removida.',
       );
+    } catch (err) {
+      notifyError(err, 'Não foi possível salvar a cidade de atuação.');
     } finally {
       setBusyAction(false);
     }
@@ -666,6 +697,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
+      {actionError && (
+        <div className="p-3.5 rounded-xl bg-[#FFF1F2] border border-[#FECDD3] text-xs font-semibold text-[#BE123C] flex items-center justify-between gap-2">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError('')}
+            aria-label="Fechar aviso de erro"
+            className="p-1 text-[#BE123C] hover:underline"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {!catalog.settings.whatsappNumber && (
         <div className="p-4 rounded-2xl bg-[#FFF1F2] border border-[#FECDD3] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -756,6 +801,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           [
             { id: 'gestor', label: 'Gestor de Pedidos (iFood)', icon: ShoppingBag },
             { id: 'couriers', label: `Entregadores (${couriers.length})`, icon: Bike },
+            { id: 'finance', label: 'Financeiro dos Entregadores', icon: Wallet },
             { id: 'city', label: 'Cidade de Atuação (RS)', icon: Compass },
             { id: 'products', label: 'Produtos', icon: Package },
             { id: 'categories', label: 'Categorias', icon: Tag },
@@ -1033,6 +1079,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {/* SECTION: COURIER FINANCE */}
+      {section === 'finance' && (
+        <AdminCourierFinance
+          user={user}
+          adminRole={adminRole}
+          settings={catalog.settings}
+          couriers={couriers}
+        />
       )}
 
       {/* SECTION: OPERATING CITY MODULE (RIO GRANDE DO SUL) */}
@@ -1579,8 +1635,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       {/* SECTION: PROMOTIONS */}
       {section === 'promotions' && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
+        <div className="space-y-6">
+          <AdminDiscountControls
+            orders={liveOrders}
+            settings={catalog.settings}
+            promotions={catalog.promotions}
+            onRefreshCatalog={onRefreshCatalog}
+            notify={notify}
+            notifyError={notifyError}
+          />
+
+          <div className="flex items-center justify-between pt-2">
             <h2 className="font-display text-lg font-bold text-[#2E0B46]">
               Promoções e Cupons ({catalog.promotions.length})
             </h2>
@@ -1597,6 +1662,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   productId: null,
                   couponCode: null,
                   expiresAt: null,
+                  isFirstPurchaseOnly: false,
                   active: true,
                 });
               }}
@@ -1615,9 +1681,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <h3 className="font-display text-base font-bold text-[#2E0B46]">
-                      {promo.title}
-                    </h3>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="font-display text-base font-bold text-[#2E0B46]">
+                        {promo.title}
+                      </h3>
+                      {promo.isFirstPurchaseOnly && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#ECFDF5] text-[#065F46]">
+                          1ª Compra
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-[#5C4B68] mt-0.5">{promo.description}</p>
                   </div>
                   <span className="text-xs font-bold text-[#E11D48] tabular-nums shrink-0">
@@ -2573,10 +2646,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             onClick={(e) => e.stopPropagation()}
             onSubmit={async (e) => {
               e.preventDefault();
-              await saveProduct(editingProduct, isNewProduct);
-              await onRefreshCatalog();
-              setEditingProduct(null);
-              notify('Produto salvo com sucesso!');
+              setBusyAction(true);
+              try {
+                await saveProduct(editingProduct, isNewProduct);
+                await onRefreshCatalog();
+                setEditingProduct(null);
+                notify('Produto salvo com sucesso!');
+              } catch (err) {
+                notifyError(err, 'Não foi possível salvar o produto.');
+              } finally {
+                setBusyAction(false);
+              }
             }}
             className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
           >
@@ -2944,16 +3024,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             onClick={(e) => e.stopPropagation()}
             onSubmit={async (e) => {
               e.preventDefault();
-              await saveCategory(
-                {
-                  ...editingCategory,
-                  slug: editingCategory.slug || slugify(editingCategory.name),
-                },
-                isNewCategory,
-              );
-              await onRefreshCatalog();
-              setEditingCategory(null);
-              notify('Categoria salva!');
+              setBusyAction(true);
+              try {
+                await saveCategory(
+                  {
+                    ...editingCategory,
+                    slug: slugify(editingCategory.slug || editingCategory.name),
+                  },
+                  isNewCategory,
+                );
+                await onRefreshCatalog();
+                setEditingCategory(null);
+                notify('Categoria salva!');
+              } catch (err) {
+                notifyError(err, 'Não foi possível salvar a categoria.');
+              } finally {
+                setBusyAction(false);
+              }
             }}
             className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl"
           >
@@ -3081,10 +3168,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             onClick={(e) => e.stopPropagation()}
             onSubmit={async (e) => {
               e.preventDefault();
-              await saveTopping(editingTopping, isNewTopping);
-              await onRefreshCatalog();
-              setEditingTopping(null);
-              notify('Acompanhamento salvo!');
+              setBusyAction(true);
+              try {
+                await saveTopping(editingTopping, isNewTopping);
+                await onRefreshCatalog();
+                setEditingTopping(null);
+                notify('Acompanhamento salvo!');
+              } catch (err) {
+                notifyError(err, 'Não foi possível salvar o acompanhamento.');
+              } finally {
+                setBusyAction(false);
+              }
             }}
             className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl"
           >
@@ -3176,10 +3270,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             onClick={(e) => e.stopPropagation()}
             onSubmit={async (e) => {
               e.preventDefault();
-              await savePromotion(editingPromo, isNewPromo);
-              await onRefreshCatalog();
-              setEditingPromo(null);
-              notify('Promoção salva!');
+              setBusyAction(true);
+              try {
+                await savePromotion(editingPromo, isNewPromo);
+                await onRefreshCatalog();
+                setEditingPromo(null);
+                notify('Promoção salva!');
+              } catch (err) {
+                notifyError(err, 'Não foi possível salvar a promoção.');
+              } finally {
+                setBusyAction(false);
+              }
             }}
             className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl"
           >
@@ -3276,16 +3377,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 />
               </div>
             </div>
-            <label className="flex items-center gap-2 text-sm font-medium">
-              <input
-                type="checkbox"
-                checked={editingPromo.active}
-                onChange={(e) =>
-                  setEditingPromo({ ...editingPromo, active: e.target.checked })
-                }
-              />
-              Promoção ativa
-            </label>
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-sm font-medium">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editingPromo.isFirstPurchaseOnly)}
+                  onChange={(e) =>
+                    setEditingPromo({
+                      ...editingPromo,
+                      isFirstPurchaseOnly: e.target.checked,
+                    })
+                  }
+                />
+                Exclusivo para Primeira Compra (1x por telefone)
+              </label>
+              <label className="flex items-center gap-2 text-sm font-medium">
+                <input
+                  type="checkbox"
+                  checked={editingPromo.active}
+                  onChange={(e) =>
+                    setEditingPromo({ ...editingPromo, active: e.target.checked })
+                  }
+                />
+                Promoção ativa
+              </label>
+            </div>
             <div className="flex justify-end gap-3 pt-2">
               <button
                 type="button"
@@ -3315,10 +3431,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             onClick={(e) => e.stopPropagation()}
             onSubmit={async (e) => {
               e.preventDefault();
-              await saveDeliveryZone(editingZone, isNewZone);
-              await onRefreshCatalog();
-              setEditingZone(null);
-              notify('Bairro salvo!');
+              setBusyAction(true);
+              try {
+                await saveDeliveryZone(editingZone, isNewZone);
+                await onRefreshCatalog();
+                setEditingZone(null);
+                notify('Bairro salvo!');
+              } catch (err) {
+                notifyError(err, 'Não foi possível salvar o bairro.');
+              } finally {
+                setBusyAction(false);
+              }
             }}
             className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl"
           >

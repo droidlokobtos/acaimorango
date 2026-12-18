@@ -731,7 +731,7 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-mono text-xs font-bold text-[#2E0B46]">
                           #{order.orderCode || order.id.slice(-4).toUpperCase()}
                         </span>
@@ -740,6 +740,11 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
                         >
                           {meta.label}
                         </span>
+                        {order.customerType === 'first_purchase' && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]">
+                            1ª Compra
+                          </span>
+                        )}
                       </div>
                       <span className="text-[11px] font-medium text-[#6E5B7B] flex items-center gap-1">
                         <Clock className="w-3 h-3" />
@@ -917,9 +922,24 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
                           : 'Endereço de Entrega (RS)'}
                       </span>
                     </div>
-                    <p className="text-sm font-bold text-[#2E0B46]">
-                      {selectedOrder.customerName}
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-bold text-[#2E0B46]">
+                        {selectedOrder.customerName}
+                      </p>
+                      {selectedOrder.customerType && (
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                            selectedOrder.customerType === 'first_purchase'
+                              ? 'bg-[#ECFDF5] text-[#065F46]'
+                              : 'bg-[#F4EBF9] text-[#4A0E78]'
+                          }`}
+                        >
+                          {selectedOrder.customerType === 'first_purchase'
+                            ? 'Primeira Compra'
+                            : 'Cliente Recorrente'}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-[#5C4B68]">{selectedOrder.customerPhone}</p>
                     {selectedOrder.deliveryType === 'delivery' && (
                       <div className="text-xs text-[#4A3856] pt-1 space-y-0.5">
@@ -957,25 +977,40 @@ export const OrderManagerIFood: React.FC<OrderManagerIFoodProps> = ({
                     )}
                     <div className="pt-2 border-t border-[#EFE6F2] text-xs space-y-1">
                       <div className="flex justify-between text-[#5C4B68]">
-                        <span>Subtotal</span>
+                        <span>Subtotal dos produtos</span>
                         <span className="tabular-nums">{formatCurrency(selectedOrder.subtotal)}</span>
                       </div>
-                      <div className="flex justify-between text-[#5C4B68]">
-                        <span>Entrega</span>
-                        <span className="tabular-nums">
-                          {formatCurrency(selectedOrder.deliveryFee)}
-                        </span>
-                      </div>
                       {selectedOrder.discount > 0 && (
-                        <div className="flex justify-between text-[#059669]">
-                          <span>Desconto</span>
+                        <div className="flex justify-between text-[#059669] font-semibold">
+                          <span>
+                            (-) Desconto
+                            {selectedOrder.discountTypeLabel
+                              ? ` (${selectedOrder.discountTypeLabel})`
+                              : selectedOrder.promoCode
+                                ? ` (${selectedOrder.promoCode})`
+                                : ''}
+                          </span>
                           <span className="tabular-nums">
                             - {formatCurrency(selectedOrder.discount)}
                           </span>
                         </div>
                       )}
+                      <div className="flex justify-between text-[#5C4B68]">
+                        <span>(+) Taxa de entrega</span>
+                        <span className="tabular-nums">
+                          {formatCurrency(selectedOrder.deliveryFee)}
+                        </span>
+                      </div>
+                      {(selectedOrder.otherFees ?? 0) > 0 && (
+                        <div className="flex justify-between text-[#5C4B68]">
+                          <span>(+) Outras taxas</span>
+                          <span className="tabular-nums">
+                            {formatCurrency(selectedOrder.otherFees ?? 0)}
+                          </span>
+                        </div>
+                      )}
                       <div className="flex justify-between text-sm font-bold text-[#2E0B46] pt-1">
-                        <span>Total</span>
+                        <span>Total final</span>
                         <span className="tabular-nums">{formatCurrency(selectedOrder.total)}</span>
                       </div>
                     </div>

@@ -9,6 +9,7 @@
         "storeTagline": { "type": "string", "maxLength": 160 },
         "logoUrl": { "type": "string", "maxLength": 150000 },
         "heroBannerUrl": { "type": "string", "maxLength": 150000 },
+        "heroCarouselProductIds": { "type": "array" },
         "heroTitle": { "type": "string", "maxLength": 160 },
         "heroSubtitle": { "type": "string", "maxLength": 400 },
         "heroPrimaryCta": { "type": "string", "maxLength": 60 },
@@ -41,6 +42,10 @@
         "clearCancelledOrderValues": { "type": "boolean" },
         "autoAssignCourier": { "type": "boolean" },
         "autoOpenCourierWhatsApp": { "type": "boolean" },
+        "firstPurchaseDiscountEnabled": { "type": "boolean" },
+        "firstPurchaseDiscountType": { "type": "string", "enum": ["percentage", "fixed"] },
+        "firstPurchaseDiscountValue": { "type": "number" },
+        "firstPurchaseAllowStackWithCoupon": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -48,6 +53,7 @@
         "storeTagline",
         "logoUrl",
         "heroBannerUrl",
+        "heroCarouselProductIds",
         "heroTitle",
         "heroSubtitle",
         "heroPrimaryCta",
@@ -172,6 +178,7 @@
         "couponCode": { "type": "string", "maxLength": 40 },
         "expiresAt": { "type": "string", "maxLength": 30 },
         "active": { "type": "boolean" },
+        "isFirstPurchaseOnly": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -212,6 +219,8 @@
         "customerUid": { "type": "string", "maxLength": 128 },
         "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "customerPhone": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "normalizedPhone": { "type": "string", "maxLength": 20 },
+        "customerType": { "type": "string", "enum": ["first_purchase", "recurrent"] },
         "deliveryType": { "type": "string", "enum": ["delivery", "pickup"] },
         "cep": { "type": "string", "maxLength": 20 },
         "street": { "type": "string", "maxLength": 160 },
@@ -227,7 +236,12 @@
         "items": { "type": "array" },
         "subtotal": { "type": "number" },
         "deliveryFee": { "type": "number" },
+        "otherFees": { "type": "number" },
         "discount": { "type": "number" },
+        "firstPurchaseDiscount": { "type": "number" },
+        "couponDiscount": { "type": "number" },
+        "discountTypeLabel": { "type": "string", "maxLength": 100 },
+        "appliedPromoId": { "type": "string", "maxLength": 128 },
         "total": { "type": "number" },
         "promoCode": { "type": "string", "maxLength": 40 },
         "status": { "type": "string", "enum": ["pending", "preparing", "delivering", "completed", "cancelled"] },
@@ -237,6 +251,9 @@
         "courierPhone": { "type": "string", "maxLength": 30 },
         "courierEmail": { "type": "string", "maxLength": 160 },
         "courierNotifiedAt": { "type": "string", "maxLength": 40 },
+        "courierLat": { "type": "number" },
+        "courierLng": { "type": "number" },
+        "courierLocationUpdatedAt": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -270,6 +287,9 @@
         "courierPhone",
         "courierEmail",
         "courierNotifiedAt",
+        "courierLat",
+        "courierLng",
+        "courierLocationUpdatedAt",
         "createdAt",
         "updatedAt"
       ]
@@ -350,6 +370,251 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CourierDeliveryLedger": {
+      "title": "CourierDeliveryLedger",
+      "description": "Immutable-by-orderId delivery fee ledger (R$ 7,00 / 700 cents) per completed delivery.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderCode": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "courierId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "courierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "courierEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "dateKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "amountCents": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "voided"] },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "neighborhood": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 100 },
+        "deliveredAt": { "type": "string", "maxLength": 40 },
+        "createdByEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderId",
+        "orderCode",
+        "courierId",
+        "courierName",
+        "courierEmail",
+        "dateKey",
+        "amountCents",
+        "status",
+        "customerName",
+        "neighborhood",
+        "city",
+        "deliveredAt",
+        "createdByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CourierDailyStipend": {
+      "title": "CourierDailyStipend",
+      "description": "Once-per-day R$ 30,00 (3000 cents) daily stipend keyed by courierId__dateKey in Brasilia time.",
+      "type": "object",
+      "properties": {
+        "courierId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "courierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "courierEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "dateKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "amountCents": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "voided"] },
+        "triggerOrderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "courierId",
+        "courierName",
+        "courierEmail",
+        "dateKey",
+        "amountCents",
+        "status",
+        "triggerOrderId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CourierAcaiBenefit": {
+      "title": "CourierAcaiBenefit",
+      "description": "Once-per-day 30 ml free açaí benefit tracked separately from cash pay, keyed by courierId__dateKey.",
+      "type": "object",
+      "properties": {
+        "courierId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "courierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "courierEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "dateKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "volumeMl": { "type": "integer" },
+        "estimatedCostCents": { "type": "integer" },
+        "status": { "type": "string", "enum": ["available", "delivered", "not_withdrawn"] },
+        "triggerOrderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "releasedAt": { "type": "string", "maxLength": 40 },
+        "releasedByEmail": { "type": "string", "maxLength": 160 },
+        "releasedByName": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "courierId",
+        "courierName",
+        "courierEmail",
+        "dateKey",
+        "volumeMl",
+        "estimatedCostCents",
+        "status",
+        "triggerOrderId",
+        "releasedAt",
+        "releasedByEmail",
+        "releasedByName",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CourierPayment": {
+      "title": "CourierPayment",
+      "description": "Idempotent partial or full payout record to a courier in integer centavos.",
+      "type": "object",
+      "properties": {
+        "courierId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "courierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "courierEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "amountCents": { "type": "integer" },
+        "paymentDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "paymentMethod": { "type": "string", "enum": ["pix", "cash", "bank_transfer", "other"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "closingId": { "type": "string", "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "minLength": 6, "maxLength": 120 },
+        "recordedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recordedByEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "recordedByName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["confirmed", "reversed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "courierId",
+        "courierName",
+        "courierEmail",
+        "amountCents",
+        "paymentDate",
+        "paymentMethod",
+        "notes",
+        "closingId",
+        "idempotencyKey",
+        "recordedByUid",
+        "recordedByEmail",
+        "recordedByName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CourierDailyClosing": {
+      "title": "CourierDailyClosing",
+      "description": "Permanent historical daily closing snapshot keyed by YYYY-MM-DD (Brasilia).",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "closedAt": { "type": "string", "maxLength": 40 },
+        "closedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "closedByEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "closedByName": { "type": "string", "maxLength": 120 },
+        "totalDeliveries": { "type": "integer" },
+        "totalDeliveryPayCents": { "type": "integer" },
+        "totalStipendCents": { "type": "integer" },
+        "totalDueCents": { "type": "integer" },
+        "totalPaidCents": { "type": "integer" },
+        "totalPendingCents": { "type": "integer" },
+        "totalAcaiBenefits": { "type": "integer" },
+        "courierSummaries": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "dateKey",
+        "closedAt",
+        "closedByUid",
+        "closedByEmail",
+        "closedByName",
+        "totalDeliveries",
+        "totalDeliveryPayCents",
+        "totalStipendCents",
+        "totalDueCents",
+        "totalPaidCents",
+        "totalPendingCents",
+        "totalAcaiBenefits",
+        "courierSummaries",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CourierFinanceAudit": {
+      "title": "CourierFinanceAudit",
+      "description": "Append-only financial audit trail.",
+      "type": "object",
+      "properties": {
+        "entityType": { "type": "string", "enum": ["delivery_ledger", "stipend", "acai_benefit", "payment", "daily_closing"] },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "enum": ["delivery_recorded", "stipend_granted", "acai_granted", "acai_status_changed", "payment_recorded", "daily_closing", "admin_adjustment"] },
+        "courierId": { "type": "string", "maxLength": 128 },
+        "courierName": { "type": "string", "maxLength": 120 },
+        "courierEmail": { "type": "string", "maxLength": 160 },
+        "dateKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "amountCents": { "type": "integer" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "entityType",
+        "entityId",
+        "action",
+        "courierId",
+        "courierName",
+        "courierEmail",
+        "dateKey",
+        "amountCents",
+        "description",
+        "actorUid",
+        "actorEmail",
+        "actorName",
+        "createdAt"
+      ]
+    },
+    "FirstPurchaseClaim": {
+      "title": "FirstPurchaseClaim",
+      "description": "Atomic non-PII lock keyed by canonical normalized phone or uid_{uid} preventing duplicate first-purchase benefit claims.",
+      "type": "object",
+      "properties": {
+        "claimType": { "type": "string", "enum": ["phone", "uid"] },
+        "phoneKey": { "type": "string", "pattern": "^[0-9]{8,15}$" },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderCode": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "discountAppliedCents": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "released"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "claimType",
+        "phoneKey",
+        "customerUid",
+        "orderId",
+        "orderCode",
+        "discountAppliedCents",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -396,6 +661,34 @@
     "/couriers/{courierId}": {
       "schema": { "$ref": "#/entities/Courier" },
       "description": "Store delivery couriers allowlist and WhatsApp dispatch configuration."
+    },
+    "/courierDeliveryLedgers/{orderId}": {
+      "schema": { "$ref": "#/entities/CourierDeliveryLedger" },
+      "description": "Completed delivery pay ledger keyed deterministically by orderId."
+    },
+    "/courierDailyStipends/{stipendId}": {
+      "schema": { "$ref": "#/entities/CourierDailyStipend" },
+      "description": "Daily R$ 30,00 stipend keyed deterministically by courierId__dateKey."
+    },
+    "/courierAcaiBenefits/{benefitId}": {
+      "schema": { "$ref": "#/entities/CourierAcaiBenefit" },
+      "description": "Daily 30 ml free açaí benefit keyed deterministically by courierId__dateKey."
+    },
+    "/courierPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/CourierPayment" },
+      "description": "Courier payout records keyed deterministically by pay_{idempotencyKey}."
+    },
+    "/courierDailyClosings/{closingId}": {
+      "schema": { "$ref": "#/entities/CourierDailyClosing" },
+      "description": "Permanent daily closing snapshots keyed by YYYY-MM-DD."
+    },
+    "/courierFinanceAudits/{auditId}": {
+      "schema": { "$ref": "#/entities/CourierFinanceAudit" },
+      "description": "Append-only financial audit trail."
+    },
+    "/firstPurchaseClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/FirstPurchaseClaim" },
+      "description": "Atomic non-PII claim lock per normalized phone and uid preventing duplicate first-purchase discounts."
     }
   }
 }

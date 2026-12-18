@@ -28,7 +28,9 @@ service cloud.firestore {
     }
 
     function isBootstrapAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'wesleiwilliamemprego@gmail.com';
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'wesleiwilliamemprego@gmail.com';
     }
 
     function emailToKey(email) {
@@ -56,6 +58,14 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
+    function isMatchingCourier(courierEmail) {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        courierEmail is string &&
+        courierEmail != '' &&
+        courierEmail == request.auth.token.email.lower();
+    }
+
     // --- Entity Validation Blueprints ---
     function isValidStoreSettings(data) {
       return data.keys().hasAll([
@@ -76,7 +86,11 @@ service cloud.firestore {
         'whatsappNumber', 'address', 'city', 'state', 'allowedCitiesRS',
         'openingHours', 'minOrderValue', 'estimatedDeliveryTime', 'welcomeMessage',
         'instagramUrl', 'facebookUrl', 'acceptedPaymentMethods', 'allowDelivery', 'allowPickup',
-        'isOpen', 'clearCancelledOrderValues', 'autoAssignCourier', 'autoOpenCourierWhatsApp', 'updatedAt'
+        'isOpen', 'clearCancelledOrderValues', 'autoAssignCourier', 'autoOpenCourierWhatsApp',
+        'heroCarouselProductIds',
+        'firstPurchaseDiscountEnabled', 'firstPurchaseDiscountType',
+        'firstPurchaseDiscountValue', 'firstPurchaseAllowStackWithCoupon',
+        'updatedAt'
       ]) &&
       data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 100 &&
       data.storeTagline is string && data.storeTagline.size() <= 160 &&
@@ -116,6 +130,11 @@ service cloud.firestore {
       data.clearCancelledOrderValues is bool &&
       data.autoAssignCourier is bool &&
       data.autoOpenCourierWhatsApp is bool &&
+      (!('heroCarouselProductIds' in data) || (data.heroCarouselProductIds is list && data.heroCarouselProductIds.size() <= 30)) &&
+      (!('firstPurchaseDiscountEnabled' in data) || data.firstPurchaseDiscountEnabled is bool) &&
+      (!('firstPurchaseDiscountType' in data) || data.firstPurchaseDiscountType in ['percentage', 'fixed']) &&
+      (!('firstPurchaseDiscountValue' in data) || (data.firstPurchaseDiscountValue is number && data.firstPurchaseDiscountValue >= 0 && data.firstPurchaseDiscountValue <= 10000)) &&
+      (!('firstPurchaseAllowStackWithCoupon' in data) || data.firstPurchaseAllowStackWithCoupon is bool) &&
       data.updatedAt is timestamp;
     }
 
@@ -197,7 +216,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'title', 'description', 'discountType', 'discountValue', 'productId',
-        'couponCode', 'expiresAt', 'active', 'createdAt', 'updatedAt'
+        'couponCode', 'expiresAt', 'active', 'isFirstPurchaseOnly', 'createdAt', 'updatedAt'
       ]) &&
       data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
       data.description is string && data.description.size() <= 300 &&
@@ -207,6 +226,7 @@ service cloud.firestore {
       (data.couponCode == null || (data.couponCode is string && data.couponCode.size() <= 40)) &&
       (data.expiresAt == null || (data.expiresAt is string && data.expiresAt.size() <= 30)) &&
       data.active is bool &&
+      (!('isFirstPurchaseOnly' in data) || data.isFirstPurchaseOnly is bool) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -237,17 +257,22 @@ service cloud.firestore {
         'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'orderCode', 'customerUid', 'customerName', 'customerPhone', 'deliveryType', 'cep',
+        'orderCode', 'customerUid', 'customerName', 'customerPhone', 'normalizedPhone', 'customerType',
+        'deliveryType', 'cep',
         'street', 'number', 'neighborhood', 'city', 'state', 'complement', 'reference',
         'paymentMethod', 'needsChange', 'changeFor', 'items', 'subtotal',
-        'deliveryFee', 'discount', 'total', 'promoCode', 'status', 'cancelReason',
+        'deliveryFee', 'otherFees', 'discount', 'firstPurchaseDiscount', 'couponDiscount',
+        'discountTypeLabel', 'appliedPromoId', 'total', 'promoCode', 'status', 'cancelReason',
         'courierId', 'courierName', 'courierPhone', 'courierEmail', 'courierNotifiedAt',
+        'courierLat', 'courierLng', 'courierLocationUpdatedAt',
         'createdAt', 'updatedAt'
       ]) &&
       data.orderCode is string && data.orderCode.size() >= 1 && data.orderCode.size() <= 20 &&
       (data.customerUid == null || (data.customerUid is string && data.customerUid.size() <= 128)) &&
       data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
       data.customerPhone is string && data.customerPhone.size() >= 5 && data.customerPhone.size() <= 30 &&
+      (!('normalizedPhone' in data) || (data.normalizedPhone is string && data.normalizedPhone.size() <= 20)) &&
+      (!('customerType' in data) || data.customerType in ['first_purchase', 'recurrent']) &&
       data.deliveryType in ['delivery', 'pickup'] &&
       data.cep is string && data.cep.size() <= 20 &&
       (data.deliveryType == 'pickup' || (data.cep.matches('^9[0-9]{4}-?[0-9]{3}$'))) &&
@@ -268,7 +293,12 @@ service cloud.firestore {
       data.items[0].unitPrice is number && data.items[0].unitPrice >= 0 && data.items[0].unitPrice <= 10000 &&
       data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 50000 &&
       data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 5000 &&
+      (!('otherFees' in data) || (data.otherFees is number && data.otherFees >= 0 && data.otherFees <= 5000)) &&
       data.discount is number && data.discount >= 0 && data.discount <= 50000 &&
+      (!('firstPurchaseDiscount' in data) || (data.firstPurchaseDiscount is number && data.firstPurchaseDiscount >= 0 && data.firstPurchaseDiscount <= 50000)) &&
+      (!('couponDiscount' in data) || (data.couponDiscount is number && data.couponDiscount >= 0 && data.couponDiscount <= 50000)) &&
+      (!('discountTypeLabel' in data) || (data.discountTypeLabel is string && data.discountTypeLabel.size() <= 100)) &&
+      (!('appliedPromoId' in data) || data.appliedPromoId == null || (data.appliedPromoId is string && data.appliedPromoId.size() <= 128)) &&
       data.total is number && data.total >= 0 && data.total <= 50000 &&
       data.promoCode is string && data.promoCode.size() <= 40 &&
       data.status in ['pending', 'preparing', 'delivering', 'completed', 'cancelled'] &&
@@ -279,6 +309,58 @@ service cloud.firestore {
       data.courierEmail is string && data.courierEmail.size() <= 160 &&
       data.courierEmail == data.courierEmail.lower() &&
       data.courierNotifiedAt is string && data.courierNotifiedAt.size() <= 40 &&
+      (!('courierLat' in data) || data.courierLat == null || (data.courierLat is number && data.courierLat >= -90 && data.courierLat <= 90)) &&
+      (!('courierLng' in data) || data.courierLng == null || (data.courierLng is number && data.courierLng >= -180 && data.courierLng <= 180)) &&
+      (!('courierLocationUpdatedAt' in data) || (data.courierLocationUpdatedAt is string && data.courierLocationUpdatedAt.size() <= 40)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function hasConsistentOrderMath(data) {
+      return data.discount <= data.subtotal + 0.02 &&
+      (
+        (
+          !('otherFees' in data) &&
+          math.abs((data.subtotal - data.discount + data.deliveryFee) - data.total) <= 0.02
+        ) || (
+          'otherFees' in data &&
+          math.abs((data.subtotal - data.discount + data.deliveryFee + data.otherFees) - data.total) <= 0.02
+        )
+      ) &&
+      (
+        !('firstPurchaseDiscount' in data) ||
+        !('couponDiscount' in data) ||
+        math.abs((data.firstPurchaseDiscount + data.couponDiscount) - data.discount) <= 0.02
+      );
+    }
+
+    function isValidPhoneClaimId(claimId) {
+      return claimId is string && (
+        claimId.matches('^[0-9]{8,15}$') ||
+        claimId.matches('^uid_[a-zA-Z0-9_\\-]{1,120}$')
+      );
+    }
+
+    function isValidFirstPurchaseClaim(data, claimId) {
+      return data.keys().hasAll([
+        'claimType', 'phoneKey', 'customerUid', 'orderId', 'orderCode',
+        'discountAppliedCents', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'claimType', 'phoneKey', 'customerUid', 'orderId', 'orderCode',
+        'discountAppliedCents', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      data.claimType in ['phone', 'uid'] &&
+      data.phoneKey is string && data.phoneKey.matches('^[0-9]{8,15}$') &&
+      (
+        (data.claimType == 'phone' && claimId == data.phoneKey) ||
+        (data.claimType == 'uid' && claimId.matches('^uid_[a-zA-Z0-9_\\-]{1,120}$'))
+      ) &&
+      (data.customerUid == null || (data.customerUid is string && data.customerUid.size() <= 128)) &&
+      data.orderId is string && isValidId(data.orderId) &&
+      data.orderCode is string && data.orderCode.size() >= 1 && data.orderCode.size() <= 20 &&
+      data.discountAppliedCents is int && data.discountAppliedCents >= 0 && data.discountAppliedCents <= 5000000 &&
+      data.status in ['active', 'released'] &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -353,6 +435,184 @@ service cloud.firestore {
       data.available is bool &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
+    }
+
+    function isValidCourierDeliveryLedger(data, ledgerId) {
+      return data.keys().hasAll([
+        'orderId', 'orderCode', 'courierId', 'courierName', 'courierEmail',
+        'dateKey', 'amountCents', 'status', 'customerName', 'neighborhood',
+        'city', 'deliveredAt', 'createdByEmail', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'orderId', 'orderCode', 'courierId', 'courierName', 'courierEmail',
+        'dateKey', 'amountCents', 'status', 'customerName', 'neighborhood',
+        'city', 'deliveredAt', 'createdByEmail', 'createdAt', 'updatedAt'
+      ]) &&
+      data.orderId == ledgerId &&
+      data.orderCode is string && data.orderCode.size() >= 1 && data.orderCode.size() <= 20 &&
+      data.courierId is string && data.courierId.size() >= 1 && data.courierId.size() <= 128 &&
+      data.courierName is string && data.courierName.size() >= 1 && data.courierName.size() <= 120 &&
+      data.courierEmail is string && data.courierEmail.size() >= 3 && data.courierEmail.size() <= 160 &&
+      data.courierEmail == data.courierEmail.lower() &&
+      data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+      data.amountCents is int && data.amountCents >= 0 && data.amountCents <= 1000000 &&
+      data.status in ['active', 'voided'] &&
+      data.customerName is string && data.customerName.size() <= 120 &&
+      data.neighborhood is string && data.neighborhood.size() <= 120 &&
+      data.city is string && data.city.size() <= 100 &&
+      data.deliveredAt is string && data.deliveredAt.size() <= 40 &&
+      data.createdByEmail is string && data.createdByEmail.size() <= 160 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCourierDailyStipend(data, stipendId) {
+      return data.keys().hasAll([
+        'courierId', 'courierName', 'courierEmail', 'dateKey',
+        'amountCents', 'status', 'triggerOrderId', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'courierId', 'courierName', 'courierEmail', 'dateKey',
+        'amountCents', 'status', 'triggerOrderId', 'createdAt', 'updatedAt'
+      ]) &&
+      data.courierId is string && data.courierId.size() >= 1 && data.courierId.size() <= 128 &&
+      data.courierName is string && data.courierName.size() >= 1 && data.courierName.size() <= 120 &&
+      data.courierEmail is string && data.courierEmail.size() >= 3 && data.courierEmail.size() <= 160 &&
+      data.courierEmail == data.courierEmail.lower() &&
+      data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+      stipendId == data.courierId + '__' + data.dateKey &&
+      data.amountCents is int && data.amountCents >= 0 && data.amountCents <= 1000000 &&
+      data.status in ['active', 'voided'] &&
+      data.triggerOrderId is string && data.triggerOrderId.size() >= 1 && data.triggerOrderId.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCourierAcaiBenefit(data, benefitId) {
+      return data.keys().hasAll([
+        'courierId', 'courierName', 'courierEmail', 'dateKey', 'volumeMl',
+        'estimatedCostCents', 'status', 'triggerOrderId', 'releasedAt',
+        'releasedByEmail', 'releasedByName', 'notes', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'courierId', 'courierName', 'courierEmail', 'dateKey', 'volumeMl',
+        'estimatedCostCents', 'status', 'triggerOrderId', 'releasedAt',
+        'releasedByEmail', 'releasedByName', 'notes', 'createdAt', 'updatedAt'
+      ]) &&
+      data.courierId is string && data.courierId.size() >= 1 && data.courierId.size() <= 128 &&
+      data.courierName is string && data.courierName.size() >= 1 && data.courierName.size() <= 120 &&
+      data.courierEmail is string && data.courierEmail.size() >= 3 && data.courierEmail.size() <= 160 &&
+      data.courierEmail == data.courierEmail.lower() &&
+      data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+      benefitId == data.courierId + '__' + data.dateKey &&
+      data.volumeMl == 30 &&
+      data.estimatedCostCents is int && data.estimatedCostCents >= 0 && data.estimatedCostCents <= 100000 &&
+      data.status in ['available', 'delivered', 'not_withdrawn'] &&
+      data.triggerOrderId is string && data.triggerOrderId.size() >= 1 && data.triggerOrderId.size() <= 128 &&
+      data.releasedAt is string && data.releasedAt.size() <= 40 &&
+      data.releasedByEmail is string && data.releasedByEmail.size() <= 160 &&
+      data.releasedByName is string && data.releasedByName.size() <= 120 &&
+      data.notes is string && data.notes.size() <= 300 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCourierPayment(data, paymentId) {
+      return data.keys().hasAll([
+        'courierId', 'courierName', 'courierEmail', 'amountCents', 'paymentDate',
+        'paymentMethod', 'notes', 'closingId', 'idempotencyKey',
+        'recordedByUid', 'recordedByEmail', 'recordedByName', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'courierId', 'courierName', 'courierEmail', 'amountCents', 'paymentDate',
+        'paymentMethod', 'notes', 'closingId', 'idempotencyKey',
+        'recordedByUid', 'recordedByEmail', 'recordedByName', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      data.courierId is string && data.courierId.size() >= 1 && data.courierId.size() <= 128 &&
+      data.courierName is string && data.courierName.size() >= 1 && data.courierName.size() <= 120 &&
+      data.courierEmail is string && data.courierEmail.size() >= 3 && data.courierEmail.size() <= 160 &&
+      data.courierEmail == data.courierEmail.lower() &&
+      data.amountCents is int && data.amountCents >= 1 && data.amountCents <= 10000000 &&
+      data.paymentDate is string && data.paymentDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+      data.paymentMethod in ['pix', 'cash', 'bank_transfer', 'other'] &&
+      data.notes is string && data.notes.size() <= 300 &&
+      data.closingId is string && data.closingId.size() <= 128 &&
+      data.idempotencyKey is string && data.idempotencyKey.size() >= 6 && data.idempotencyKey.size() <= 120 &&
+      paymentId == 'pay_' + data.idempotencyKey &&
+      data.recordedByUid is string && data.recordedByUid.size() >= 1 && data.recordedByUid.size() <= 128 &&
+      data.recordedByEmail is string && data.recordedByEmail.size() >= 3 && data.recordedByEmail.size() <= 160 &&
+      data.recordedByName is string && data.recordedByName.size() <= 120 &&
+      data.status in ['confirmed', 'reversed'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCourierDailyClosing(data, closingId) {
+      return data.keys().hasAll([
+        'dateKey', 'closedAt', 'closedByUid', 'closedByEmail', 'closedByName',
+        'totalDeliveries', 'totalDeliveryPayCents', 'totalStipendCents', 'totalDueCents',
+        'totalPaidCents', 'totalPendingCents', 'totalAcaiBenefits', 'courierSummaries',
+        'notes', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'dateKey', 'closedAt', 'closedByUid', 'closedByEmail', 'closedByName',
+        'totalDeliveries', 'totalDeliveryPayCents', 'totalStipendCents', 'totalDueCents',
+        'totalPaidCents', 'totalPendingCents', 'totalAcaiBenefits', 'courierSummaries',
+        'notes', 'createdAt', 'updatedAt'
+      ]) &&
+      data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+      closingId == data.dateKey &&
+      data.closedAt is string && data.closedAt.size() <= 40 &&
+      data.closedByUid is string && data.closedByUid.size() >= 1 && data.closedByUid.size() <= 128 &&
+      data.closedByEmail is string && data.closedByEmail.size() >= 3 && data.closedByEmail.size() <= 160 &&
+      data.closedByName is string && data.closedByName.size() <= 120 &&
+      data.totalDeliveries is int && data.totalDeliveries >= 0 && data.totalDeliveries <= 100000 &&
+      data.totalDeliveryPayCents is int && data.totalDeliveryPayCents >= 0 &&
+      data.totalStipendCents is int && data.totalStipendCents >= 0 &&
+      data.totalDueCents is int && data.totalDueCents >= 0 &&
+      data.totalPaidCents is int && data.totalPaidCents >= 0 &&
+      data.totalPendingCents is int && data.totalPendingCents >= 0 &&
+      data.totalAcaiBenefits is int && data.totalAcaiBenefits >= 0 &&
+      data.courierSummaries is list && data.courierSummaries.size() <= 100 &&
+      (data.courierSummaries.size() == 0 || (
+        data.courierSummaries[0] is map &&
+        data.courierSummaries[0].courierId is string &&
+        data.courierSummaries[0].courierId.size() >= 1 &&
+        data.courierSummaries[0].courierId.size() <= 128
+      )) &&
+      data.notes is string && data.notes.size() <= 300 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCourierFinanceAudit(data) {
+      return data.keys().hasAll([
+        'entityType', 'entityId', 'action', 'courierId', 'courierName',
+        'courierEmail', 'dateKey', 'amountCents', 'description',
+        'actorUid', 'actorEmail', 'actorName', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'entityType', 'entityId', 'action', 'courierId', 'courierName',
+        'courierEmail', 'dateKey', 'amountCents', 'description',
+        'actorUid', 'actorEmail', 'actorName', 'createdAt'
+      ]) &&
+      data.entityType in ['delivery_ledger', 'stipend', 'acai_benefit', 'payment', 'daily_closing'] &&
+      data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 &&
+      data.action in [
+        'delivery_recorded', 'stipend_granted', 'acai_granted',
+        'acai_status_changed', 'payment_recorded', 'daily_closing', 'admin_adjustment'
+      ] &&
+      data.courierId is string && data.courierId.size() <= 128 &&
+      data.courierName is string && data.courierName.size() <= 120 &&
+      data.courierEmail is string && data.courierEmail.size() <= 160 &&
+      data.courierEmail == data.courierEmail.lower() &&
+      data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+      data.amountCents is int && data.amountCents >= -10000000 && data.amountCents <= 10000000 &&
+      data.description is string && data.description.size() >= 1 && data.description.size() <= 400 &&
+      data.actorUid == request.auth.uid &&
+      data.actorEmail is string && data.actorEmail.size() <= 160 &&
+      data.actorName is string && data.actorName.size() <= 120 &&
+      data.createdAt is timestamp;
     }
 
     // --- Collection Rules ---
@@ -447,32 +707,85 @@ service cloud.firestore {
         );
       allow create: if isValidId(orderId) &&
         isValidOrder(incoming()) &&
+        hasConsistentOrderMath(incoming()) &&
         incoming().status == 'pending' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
           incoming().customerUid == null ||
           (isVerifiedUser() && incoming().customerUid == request.auth.uid)
+        ) &&
+        (
+          !('firstPurchaseDiscount' in incoming()) ||
+          incoming().firstPurchaseDiscount == 0 ||
+          (
+            'normalizedPhone' in incoming() &&
+            incoming().normalizedPhone is string &&
+            incoming().normalizedPhone.matches('^[0-9]{8,15}$') &&
+            (
+              !exists(/databases/$(database)/documents/firstPurchaseClaims/$(incoming().normalizedPhone)) ||
+              get(/databases/$(database)/documents/firstPurchaseClaims/$(incoming().normalizedPhone)).data.status == 'released'
+            ) &&
+            existsAfter(/databases/$(database)/documents/firstPurchaseClaims/$(incoming().normalizedPhone)) &&
+            getAfter(/databases/$(database)/documents/firstPurchaseClaims/$(incoming().normalizedPhone)).data.status == 'active' &&
+            getAfter(/databases/$(database)/documents/firstPurchaseClaims/$(incoming().normalizedPhone)).data.orderId == orderId &&
+            (
+              incoming().customerUid == null ||
+              (
+                (
+                  !exists(/databases/$(database)/documents/firstPurchaseClaims/$('uid_' + incoming().customerUid)) ||
+                  get(/databases/$(database)/documents/firstPurchaseClaims/$('uid_' + incoming().customerUid)).data.status == 'released'
+                ) &&
+                existsAfter(/databases/$(database)/documents/firstPurchaseClaims/$('uid_' + incoming().customerUid)) &&
+                getAfter(/databases/$(database)/documents/firstPurchaseClaims/$('uid_' + incoming().customerUid)).data.status == 'active'
+              )
+            )
+          )
         );
       allow update: if isValidId(orderId) &&
         isValidOrder(incoming()) &&
+        (
+          !incoming().diff(existing()).affectedKeys().hasAny([
+            'subtotal', 'discount', 'firstPurchaseDiscount', 'couponDiscount',
+            'deliveryFee', 'otherFees', 'total'
+          ]) ||
+          hasConsistentOrderMath(incoming())
+        ) &&
         incoming().createdAt == existing().createdAt &&
         incoming().customerUid == existing().customerUid &&
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
           (
-            isVerifiedUser() &&
-            request.auth.token.email is string &&
             'courierEmail' in existing() &&
-            existing().courierEmail is string &&
-            existing().courierEmail != '' &&
-            existing().courierEmail == request.auth.token.email.lower() &&
-            existing().status in ['pending', 'preparing', 'delivering'] &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+            isMatchingCourier(existing().courierEmail) &&
             (
-              (existing().status in ['pending', 'preparing'] && incoming().status == 'delivering') ||
-              (existing().status == 'delivering' && incoming().status == 'completed')
+              (
+                existing().status in ['pending', 'preparing', 'delivering'] &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                (
+                  (existing().status in ['pending', 'preparing'] && incoming().status == 'delivering') ||
+                  (existing().status == 'delivering' && incoming().status == 'completed')
+                )
+              ) ||
+              (
+                existing().status in ['pending', 'preparing'] &&
+                incoming().status == 'delivering' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'courierLat', 'courierLng', 'courierLocationUpdatedAt', 'updatedAt'
+                ]) &&
+                incoming().courierLat is number && incoming().courierLat >= -90 && incoming().courierLat <= 90 &&
+                incoming().courierLng is number && incoming().courierLng >= -180 && incoming().courierLng <= 180
+              ) ||
+              (
+                existing().status == 'delivering' &&
+                incoming().status == 'delivering' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'courierLat', 'courierLng', 'courierLocationUpdatedAt', 'updatedAt'
+                ]) &&
+                incoming().courierLat is number && incoming().courierLat >= -90 && incoming().courierLat <= 90 &&
+                incoming().courierLng is number && incoming().courierLng >= -180 && incoming().courierLng <= 180
+              )
             )
           )
         );
@@ -549,6 +862,200 @@ service cloud.firestore {
           )
         );
       allow delete: if isAdmin() && isValidId(courierId);
+    }
+
+    // --- Courier Financial & Payment Module Rules ---
+    match /courierDeliveryLedgers/{orderId} {
+      allow get: if isValidId(orderId) && (
+        isAdmin() ||
+        ('courierEmail' in existing() && isMatchingCourier(existing().courierEmail))
+      );
+      allow list: if isAdmin() || (
+        'courierEmail' in resource.data && isMatchingCourier(resource.data.courierEmail)
+      );
+      allow create: if isValidId(orderId) &&
+        isValidCourierDeliveryLedger(incoming(), orderId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/orders/$(orderId)) &&
+        getAfter(/databases/$(database)/documents/orders/$(orderId)).data.status == 'completed' &&
+        getAfter(/databases/$(database)/documents/orders/$(orderId)).data.deliveryType == 'delivery' &&
+        (
+          isAdmin() ||
+          (
+            isMatchingCourier(incoming().courierEmail) &&
+            incoming().amountCents == 700 &&
+            incoming().status == 'active' &&
+            get(/databases/$(database)/documents/orders/$(orderId)).data.courierEmail == request.auth.token.email.lower()
+          )
+        );
+      allow update: if isAdmin() &&
+        isValidId(orderId) &&
+        isValidCourierDeliveryLedger(incoming(), orderId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().orderId == existing().orderId &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /courierDailyStipends/{stipendId} {
+      allow get: if isValidId(stipendId) && (
+        isAdmin() ||
+        ('courierEmail' in existing() && isMatchingCourier(existing().courierEmail))
+      );
+      allow list: if isAdmin() || (
+        'courierEmail' in resource.data && isMatchingCourier(resource.data.courierEmail)
+      );
+      allow create: if isValidId(stipendId) &&
+        isValidCourierDailyStipend(incoming(), stipendId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().amountCents == 3000 &&
+        incoming().status == 'active' &&
+        existsAfter(/databases/$(database)/documents/courierDeliveryLedgers/$(incoming().triggerOrderId)) &&
+        getAfter(/databases/$(database)/documents/courierDeliveryLedgers/$(incoming().triggerOrderId)).data.courierId == incoming().courierId &&
+        getAfter(/databases/$(database)/documents/courierDeliveryLedgers/$(incoming().triggerOrderId)).data.dateKey == incoming().dateKey &&
+        (isAdmin() || isMatchingCourier(incoming().courierEmail));
+      allow update: if isAdmin() &&
+        isValidId(stipendId) &&
+        isValidCourierDailyStipend(incoming(), stipendId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().courierId == existing().courierId &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /courierAcaiBenefits/{benefitId} {
+      allow get: if isValidId(benefitId) && (
+        isAdmin() ||
+        ('courierEmail' in existing() && isMatchingCourier(existing().courierEmail))
+      );
+      allow list: if isAdmin() || (
+        'courierEmail' in resource.data && isMatchingCourier(resource.data.courierEmail)
+      );
+      allow create: if isValidId(benefitId) &&
+        isValidCourierAcaiBenefit(incoming(), benefitId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().status == 'available' &&
+        incoming().estimatedCostCents == 0 &&
+        existsAfter(/databases/$(database)/documents/courierDeliveryLedgers/$(incoming().triggerOrderId)) &&
+        getAfter(/databases/$(database)/documents/courierDeliveryLedgers/$(incoming().triggerOrderId)).data.courierId == incoming().courierId &&
+        getAfter(/databases/$(database)/documents/courierDeliveryLedgers/$(incoming().triggerOrderId)).data.dateKey == incoming().dateKey &&
+        (isAdmin() || isMatchingCourier(incoming().courierEmail));
+      allow update: if isAdmin() &&
+        isValidId(benefitId) &&
+        isValidCourierAcaiBenefit(incoming(), benefitId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().courierId == existing().courierId &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /courierPayments/{paymentId} {
+      allow get: if isValidId(paymentId) && (
+        isAdmin() ||
+        ('courierEmail' in existing() && isMatchingCourier(existing().courierEmail))
+      );
+      allow list: if isAdmin() || (
+        'courierEmail' in resource.data && isMatchingCourier(resource.data.courierEmail)
+      );
+      allow create: if isAdmin() &&
+        isValidId(paymentId) &&
+        isValidCourierPayment(incoming(), paymentId) &&
+        incoming().status == 'confirmed' &&
+        incoming().recordedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(paymentId) &&
+        isValidCourierPayment(incoming(), paymentId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().idempotencyKey == existing().idempotencyKey &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /courierDailyClosings/{closingId} {
+      allow get: if isAdmin() && isValidId(closingId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(closingId) &&
+        isValidCourierDailyClosing(incoming(), closingId) &&
+        incoming().closedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(closingId) &&
+        isValidCourierDailyClosing(incoming(), closingId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().closedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /courierFinanceAudits/{auditId} {
+      allow get: if isValidId(auditId) && (
+        isAdmin() ||
+        ('courierEmail' in existing() && isMatchingCourier(existing().courierEmail))
+      );
+      allow list: if isAdmin() || (
+        'courierEmail' in resource.data && isMatchingCourier(resource.data.courierEmail)
+      );
+      allow create: if isValidId(auditId) &&
+        isValidCourierFinanceAudit(incoming()) &&
+        incoming().createdAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isMatchingCourier(incoming().courierEmail) &&
+            incoming().action in ['delivery_recorded', 'stipend_granted', 'acai_granted'] &&
+            incoming().entityType in ['delivery_ledger', 'stipend', 'acai_benefit']
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    match /firstPurchaseClaims/{claimId} {
+      allow get: if isValidPhoneClaimId(claimId);
+      allow list: if isAdmin();
+      allow create: if isValidPhoneClaimId(claimId) &&
+        isValidFirstPurchaseClaim(incoming(), claimId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().status == 'active' &&
+        (
+          isAdmin() ||
+          (
+            existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+            getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status == 'pending' &&
+            (
+              incoming().customerUid == null ||
+              (isVerifiedUser() && incoming().customerUid == request.auth.uid)
+            )
+          )
+        );
+      allow update: if isValidPhoneClaimId(claimId) &&
+        isValidFirstPurchaseClaim(incoming(), claimId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().status == 'released' &&
+            incoming().status == 'active' &&
+            existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+            getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status == 'pending' &&
+            (
+              incoming().customerUid == null ||
+              (isVerifiedUser() && incoming().customerUid == request.auth.uid)
+            )
+          )
+        );
+      allow delete: if false;
     }
   }
 }

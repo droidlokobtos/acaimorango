@@ -23,10 +23,21 @@ import type {
   StoreSettings,
   UserProfile,
 } from '../types/index.ts';
-import { createOrder } from '../services/firestoreService.ts';
+import {
+  checkPhoneFirstPurchaseEligibility,
+  createOrder,
+  type FirstPurchaseEligibilityResult,
+} from '../services/firestoreService.ts';
+import {
+  calculateOrderPricing,
+  cartItemsToLineInputs,
+  isFirstPurchasePromotion,
+  isPromotionExpired,
+  normalizeCanonicalPhone,
+  resolveFirstPurchaseRule,
+} from '../utils/discountEngine.ts';
 import {
   buildWhatsAppOrderMessage,
-  calculatePromoDiscount,
   formatCEP,
   formatCurrency,
   isValidRioGrandeDoSulCEP,
@@ -54,6 +65,7 @@ interface CartDrawerProps {
   currentUserUid: string | null;
   savedProfile: UserProfile | null;
   onGoToAdminSettings: () => void;
+  onGoToTrackOrder?: () => void;
 }
 
 type CheckoutStep = 'cart' | 'checkout' | 'success';
@@ -76,6 +88,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   currentUserUid,
   savedProfile,
   onGoToAdminSettings,
+  onGoToTrackOrder,
 }) => {
   const [step, setStep] = useState<CheckoutStep>('cart');
   const [couponInput, setCouponInput] = useState('');
@@ -108,6 +121,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const [completedWhatsAppUrl, setCompletedWhatsAppUrl] = useState('');
   const [completedOrderCode, setCompletedOrderCode] = useState('');
   const [copied, setCopied] = useState(false);
+  const [phoneEligibility, setPhoneEligibility] = useState<FirstPurchaseEligibilityResult>({
+    status: 'unknown',
+    phoneKey: '',
+    reason: '',
+  });
+  const [checkingEligibility, setCheckingEligibility] = useState(false);
 
   const primaryColor = sanitizeHexColor(settings.primaryColor, '#4A0E78');
   const accentColor = sanitizeHexColor(settings.accentColor, '#E11D48');
@@ -162,6 +181,42 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     }
   }, [isOpen, items.length]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const phoneKey = normalizeCanonicalPhone(customerPhone);
+    if (!phoneKey && !currentUserUid) {
+      setPhoneEligibility({ status: 'unknown', phoneKey: '', reason: '' });
+      setCheckingEligibility(false);
+      return;
+    }
+
+    let cancelled = false;
+    setCheckingEligibility(true);
+    const timer = window.setTimeout(async () => {
+      const result = await checkPhoneFirstPurchaseEligibility(customerPhone, currentUserUid);
+      if (!cancelled) {
+        setPhoneEligibility(result);
+        setCheckingEligibility(false);
+      }
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, customerPhone, currentUserUid]);
+
+  useEffect(() => {
+    if (
+      phoneEligibility.status === 'recurrent' &&
+      appliedPromo &&
+      isFirstPurchasePromotion(appliedPromo)
+    ) {
+      setAppliedPromo(null);
+      setCouponFeedback('Cupom removido: benefício exclusivo para a primeira compra.');
+    }
+  }, [phoneEligibility.status, appliedPromo]);
+
   if (!isOpen) return null;
 
   const activeZones = deliveryZones.filter((z) => z.available);
@@ -184,13 +239,28 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const effectiveCityRS =
     cityRS === '__other_rs__' ? customCityRS.trim() : cityRS;
 
-  const subtotal = Number(
-    items.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0).toFixed(2),
-  );
-  const deliveryFee =
+  const firstPurchaseRule = resolveFirstPurchaseRule(settings, promotions);
+  const isFirstPurchaseEligible = phoneEligibility.status === 'first_purchase';
+
+  const deliveryFeeBase =
     deliveryType === 'pickup' ? 0 : matchedZone ? matchedZone.fee : 0;
-  const discount = calculatePromoDiscount(subtotal, appliedPromo);
-  const total = Math.max(0, Number((subtotal + deliveryFee - discount).toFixed(2)));
+
+  const pricing = calculateOrderPricing({
+    lines: cartItemsToLineInputs(items),
+    deliveryType,
+    deliveryFeeReais: deliveryFeeBase,
+    otherFeesReais: 0,
+    settings,
+    promotions,
+    appliedCouponPromo: appliedPromo,
+    isFirstPurchaseEligible,
+  });
+
+  const subtotal = pricing.subtotal;
+  const deliveryFee = pricing.deliveryFee;
+  const discount = pricing.discount;
+  const total = pricing.total;
+
   const belowMinOrder =
     settings.minOrderValue > 0 && subtotal < settings.minOrderValue && deliveryType === 'delivery';
 
@@ -235,13 +305,24 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       setCouponFeedback('Cupom não encontrado ou expirado.');
       return;
     }
-    if (found.expiresAt && found.expiresAt < new Date().toISOString().slice(0, 10)) {
+    if (isPromotionExpired(found)) {
       setAppliedPromo(null);
       setCouponFeedback('Este cupom já expirou.');
       return;
     }
+    if (isFirstPurchasePromotion(found) && phoneEligibility.status === 'recurrent') {
+      setAppliedPromo(null);
+      setCouponFeedback('Este cupom é exclusivo para clientes de primeira compra.');
+      return;
+    }
     setAppliedPromo(found);
     setCouponFeedback(`Cupom ${found.couponCode} aplicado!`);
+  };
+
+  const handleRemoveCoupon = () => {
+    setCouponInput('');
+    setAppliedPromo(null);
+    setCouponFeedback('');
   };
 
   const handleFinishOrder = async (e: React.FormEvent) => {
@@ -311,7 +392,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           ? settings.city || 'Retirada na loja (RS)'
           : effectiveCityRS;
 
-      await createOrder({
+      const orderResult = await createOrder({
         orderCode,
         customerUid: currentUserUid,
         customerName: customerName.trim(),
@@ -328,6 +409,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         paymentMethod,
         needsChange: paymentMethod === 'cash' ? needsChange : false,
         changeFor: parsedChangeFor,
+        cartItems: items,
+        matchedZoneId: matchedZone?.id ?? null,
+        expectFirstPurchaseDiscount: pricing.appliedFirstPurchase,
         items: items.map((item) => ({
           productId: item.product.id,
           productName: item.product.name,
@@ -339,11 +423,16 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           unitPrice: item.unitPrice,
           lineTotal: Number((item.unitPrice * item.quantity).toFixed(2)),
         })),
-        subtotal,
-        deliveryFee,
-        discount,
-        total,
-        promoCode: appliedPromo?.couponCode || '',
+        subtotal: pricing.subtotal,
+        deliveryFee: pricing.deliveryFee,
+        otherFees: pricing.otherFees,
+        discount: pricing.discount,
+        firstPurchaseDiscount: pricing.firstPurchaseDiscount,
+        couponDiscount: pricing.couponDiscount,
+        discountTypeLabel: pricing.discountTypeLabel,
+        appliedPromoId: pricing.appliedPromoId,
+        total: pricing.total,
+        promoCode: pricing.promoCode,
         status: 'pending',
         cancelReason: '',
         courierId: '',
@@ -351,7 +440,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         courierPhone: '',
         courierEmail: '',
         courierNotifiedAt: '',
+        courierLat: null,
+        courierLng: null,
+        courierLocationUpdatedAt: '',
       });
+
+      const savedPricing = orderResult.pricing;
 
       const message = buildWhatsAppOrderMessage({
         orderCode,
@@ -370,11 +464,13 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         needsChange,
         changeFor: parsedChangeFor,
         items,
-        subtotal,
-        deliveryFee,
-        discount,
-        total,
-        promoCode: appliedPromo?.couponCode || '',
+        subtotal: savedPricing.subtotal,
+        deliveryFee: savedPricing.deliveryFee,
+        otherFees: savedPricing.otherFees,
+        discount: savedPricing.discount,
+        discountTypeLabel: savedPricing.discountTypeLabel,
+        total: savedPricing.total,
+        promoCode: savedPricing.promoCode,
         neighborhoodOutsideZone: isOutsideZone,
       });
 
@@ -402,6 +498,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     } catch (err) {
       if (err instanceof Error && err.message.includes('Estoque insuficiente')) {
         setFormError(err.message);
+        void onOrderCreated?.();
+      } else if (err instanceof Error && err.message.includes('primeira compra')) {
+        setFormError(err.message);
+        const refreshed = await checkPhoneFirstPurchaseEligibility(customerPhone, currentUserUid);
+        setPhoneEligibility(refreshed);
         void onOrderCreated?.();
       } else {
         setFormError(
@@ -541,6 +642,21 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   {completedMessage}
                 </pre>
               </div>
+
+              {onGoToTrackOrder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep('cart');
+                    onClose();
+                    onGoToTrackOrder();
+                  }}
+                  className="w-full h-11 rounded-xl bg-[#4A0E78] hover:bg-[#5B1491] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <MapPin className="w-4 h-4" />
+                  <span>Acompanhar Entrega no Mapa ao Vivo</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -727,21 +843,33 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       className="w-full h-11 pl-9 pr-3 rounded-xl border border-[#E4D5EC] text-sm text-[#2E0B46] uppercase placeholder:normal-case focus:outline-none focus:border-[#4A0E78]"
                     />
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleApplyCoupon}
-                    className="px-4 h-11 rounded-xl bg-[#F4EBF9] text-[#4A0E78] text-sm font-bold hover:bg-[#EBD9F5] transition-colors whitespace-nowrap"
-                  >
-                    Aplicar
-                  </button>
+                  {appliedPromo ? (
+                    <button
+                      type="button"
+                      onClick={handleRemoveCoupon}
+                      className="px-4 h-11 rounded-xl bg-[#FFF1F2] text-[#BE123C] text-sm font-bold hover:bg-[#FFE4E6] transition-colors whitespace-nowrap"
+                    >
+                      Remover
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleApplyCoupon}
+                      className="px-4 h-11 rounded-xl bg-[#F4EBF9] text-[#4A0E78] text-sm font-bold hover:bg-[#EBD9F5] transition-colors whitespace-nowrap"
+                    >
+                      Aplicar
+                    </button>
+                  )}
                 </div>
                 {couponFeedback && (
                   <p
                     className={`text-xs font-medium ${
-                      appliedPromo ? 'text-[#059669]' : 'text-[#E11D48]'
+                      appliedPromo && !pricing.couponRejectedReason
+                        ? 'text-[#059669]'
+                        : 'text-[#E11D48]'
                     }`}
                   >
-                    {couponFeedback}
+                    {pricing.couponRejectedReason || couponFeedback}
                   </p>
                 )}
               </div>
@@ -809,6 +937,31 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     placeholder="(51) 90000-0000"
                     className="w-full h-11 px-3.5 rounded-xl border border-[#E4D5EC] text-sm focus:outline-none focus:border-[#4A0E78]"
                   />
+                  {checkingEligibility ? (
+                    <p className="text-[11px] text-[#6E5B7B] mt-1.5">
+                      Verificando histórico do telefone...
+                    </p>
+                  ) : phoneEligibility.status === 'first_purchase' ? (
+                    <div className="mt-2 px-3 py-2 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-xs font-semibold text-[#065F46]">
+                      <span>Primeira compra identificada</span>
+                      {pricing.appliedFirstPurchase ? (
+                        <span className="font-normal">
+                          {' '}
+                          — Desconto de {formatCurrency(pricing.firstPurchaseDiscount)} aplicado automaticamente!
+                        </span>
+                      ) : firstPurchaseRule ? null : (
+                        <span className="font-normal"> — Seja bem-vindo(a)!</span>
+                      )}
+                    </div>
+                  ) : phoneEligibility.status === 'recurrent' ? (
+                    <div className="mt-2 px-3 py-2 rounded-xl bg-[#FAF6FC] border border-[#E4D5EC] text-xs font-semibold text-[#4A0E78]">
+                      <span>Cliente recorrente identificado</span>
+                      <span className="font-normal text-[#5C4B68]">
+                        {' '}
+                        — Que bom ter você de volta! (Benefício de 1ª compra já utilizado.)
+                      </span>
+                    </div>
+                  ) : null}
                 </div>
               </div>
 
@@ -1140,11 +1293,21 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           <div className="border-t border-[#EFE6F2] bg-white p-5 pb-safe space-y-3 shrink-0">
             <div className="space-y-1.5 text-sm">
               <div className="flex justify-between text-[#5C4B68]">
-                <span>Subtotal</span>
+                <span>Subtotal dos produtos</span>
                 <span className="tabular-nums font-medium">{formatCurrency(subtotal)}</span>
               </div>
+
+              {discount > 0 && (
+                <div className="flex justify-between text-[#059669] font-semibold">
+                  <span>
+                    Desconto ({pricing.discountTypeLabel || appliedPromo?.couponCode || 'Promocional'})
+                  </span>
+                  <span className="tabular-nums">- {formatCurrency(discount)}</span>
+                </div>
+              )}
+
               <div className="flex justify-between text-[#5C4B68]">
-                <span>Entrega (RS)</span>
+                <span>Taxa de entrega (RS)</span>
                 <span className="tabular-nums font-medium">
                   {deliveryType === 'pickup'
                     ? 'Grátis (Retirada)'
@@ -1155,14 +1318,24 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         : 'Selecione bairro'}
                 </span>
               </div>
-              {discount > 0 && (
-                <div className="flex justify-between text-[#059669] font-medium">
-                  <span>Desconto ({appliedPromo?.couponCode})</span>
-                  <span className="tabular-nums">- {formatCurrency(discount)}</span>
+
+              {pricing.otherFees > 0 && (
+                <div className="flex justify-between text-[#5C4B68]">
+                  <span>Outras taxas</span>
+                  <span className="tabular-nums font-medium">{formatCurrency(pricing.otherFees)}</span>
                 </div>
               )}
+
+              {discount === 0 &&
+                firstPurchaseRule &&
+                phoneEligibility.status === 'unknown' && (
+                  <p className="text-[11px] text-[#4A0E78] bg-[#FAF6FC] border border-[#E4D5EC] px-2.5 py-1.5 rounded-lg">
+                    Tem desconto de 1ª compra ({firstPurchaseRule.label})! Informe seu telefone na finalização para aplicar automaticamente.
+                  </p>
+                )}
+
               <div className="pt-2 border-t border-[#F4EBF9] flex justify-between text-base font-bold text-[#2E0B46]">
-                <span>Total</span>
+                <span>Total final</span>
                 <span className="tabular-nums">{formatCurrency(total)}</span>
               </div>
             </div>

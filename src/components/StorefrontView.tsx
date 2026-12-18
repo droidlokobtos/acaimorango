@@ -1,5 +1,7 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   Clock,
   MapPin,
   MessageCircle,
@@ -16,6 +18,7 @@ import type {
 } from '../types/index.ts';
 import {
   formatCurrency,
+  getEffectiveBasePrice,
   normalizePhoneForWhatsApp,
   sanitizeHexColor,
   sanitizeImageUrl,
@@ -127,6 +130,32 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
     : '';
 
   const isFiltering = normalizedSearch.length > 0 || selectedCategoryId !== 'all';
+
+  const carouselProducts = useMemo(() => {
+    const selectedIds = settings.heroCarouselProductIds || [];
+    if (selectedIds.length === 0) return [];
+    const byId = new Map(activeProducts.map((p) => [p.id, p]));
+    return selectedIds
+      .map((id) => byId.get(id))
+      .filter((p): p is Product => Boolean(p && sanitizeImageUrl(p.imageUrl, '') !== ''));
+  }, [settings.heroCarouselProductIds, activeProducts]);
+
+  const [carouselIndex, setCarouselIndex] = useState(0);
+  const [isCarouselPaused, setIsCarouselPaused] = useState(false);
+
+  const safeCarouselIndex =
+    carouselProducts.length > 0 ? carouselIndex % carouselProducts.length : 0;
+
+  useEffect(() => {
+    if (carouselProducts.length <= 1 || isCarouselPaused) return;
+    const timer = window.setInterval(() => {
+      setCarouselIndex((prev) => (prev + 1) % carouselProducts.length);
+    }, 4500);
+    return () => window.clearInterval(timer);
+  }, [carouselProducts.length, isCarouselPaused]);
+
+  const activeCarouselProduct =
+    carouselProducts.length > 0 ? carouselProducts[safeCarouselIndex] : null;
 
   return (
     <div className="pb-28 md:pb-12">
@@ -283,8 +312,144 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
               </div>
             </div>
 
-            <div className="lg:col-span-6 relative min-h-[220px] sm:min-h-[280px] lg:min-h-[360px]">
-              {sanitizeImageUrl(settings.heroBannerUrl, '') ? (
+            <div
+              className="lg:col-span-6 relative min-h-[250px] sm:min-h-[300px] lg:min-h-[380px] overflow-hidden"
+              onMouseEnter={() => setIsCarouselPaused(true)}
+              onMouseLeave={() => setIsCarouselPaused(false)}
+              onFocus={() => setIsCarouselPaused(true)}
+              onBlur={() => setIsCarouselPaused(false)}
+            >
+              {activeCarouselProduct ? (
+                <>
+                  {carouselProducts.map((prod, idx) => {
+                    const isActive = idx === safeCarouselIndex;
+                    const imgSrc = sanitizeImageUrl(prod.imageUrl, '');
+                    return (
+                      <div
+                        key={prod.id}
+                        aria-hidden={!isActive}
+                        className={`absolute inset-0 transition-all duration-700 ease-out ${
+                          isActive
+                            ? 'opacity-100 scale-100 z-0'
+                            : 'opacity-0 scale-105 pointer-events-none z-0'
+                        }`}
+                      >
+                        <SafeImage
+                          src={imgSrc}
+                          alt={prod.name}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    );
+                  })}
+
+                  <div
+                    style={{
+                      backgroundImage: `linear-gradient(to right, ${darkColor}, transparent)`,
+                    }}
+                    className="hidden lg:block absolute inset-y-0 left-0 w-24 z-10 pointer-events-none"
+                  />
+                  <div className="absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-black/80 via-black/35 to-transparent z-10 pointer-events-none" />
+
+                  {carouselProducts.length > 1 && (
+                    <>
+                      <div className="absolute top-4 right-4 z-20 flex items-center gap-1.5 bg-black/40 backdrop-blur-sm px-2.5 py-1.5 rounded-full">
+                        {carouselProducts.map((prod, idx) => {
+                          const isCurrent = idx === safeCarouselIndex;
+                          return (
+                            <button
+                              key={prod.id}
+                              type="button"
+                              onClick={() => setCarouselIndex(idx)}
+                              aria-label={`Ver produto ${prod.name} (${idx + 1} de ${carouselProducts.length})`}
+                              className={`h-2 rounded-full transition-all ${
+                                isCurrent ? 'w-5 bg-white' : 'w-2 bg-white/50 hover:bg-white/80'
+                              }`}
+                            />
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCarouselIndex(
+                            (prev) =>
+                              (prev - 1 + carouselProducts.length) % carouselProducts.length,
+                          )
+                        }
+                        aria-label="Produto anterior"
+                        className="absolute left-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/45 hover:bg-black/65 text-white backdrop-blur-sm flex items-center justify-center transition-colors"
+                      >
+                        <ChevronLeft className="w-5 h-5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCarouselIndex((prev) => (prev + 1) % carouselProducts.length)
+                        }
+                        aria-label="Próximo produto"
+                        className="absolute right-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/45 hover:bg-black/65 text-white backdrop-blur-sm flex items-center justify-center transition-colors"
+                      >
+                        <ChevronRight className="w-5 h-5" />
+                      </button>
+                    </>
+                  )}
+
+                  <div className="absolute inset-x-4 bottom-4 z-20 flex items-end justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => onSelectProduct(activeCarouselProduct)}
+                      className="flex-1 min-w-0 text-left bg-black/45 hover:bg-black/60 backdrop-blur-md border border-white/15 rounded-2xl px-4 py-3 text-white transition-colors flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                          {activeCarouselProduct.promoPrice !== null &&
+                            activeCarouselProduct.promoPrice < activeCarouselProduct.basePrice && (
+                              <span
+                                style={{ backgroundColor: accentColor }}
+                                className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide text-white"
+                              >
+                                {activeCarouselProduct.promoTag || 'Promoção'}
+                              </span>
+                            )}
+                          {activeCarouselProduct.trackStock &&
+                            activeCarouselProduct.stockQuantity <= 0 && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-black/60 text-[#FECDD3]">
+                                Esgotado
+                              </span>
+                            )}
+                        </div>
+                        <p className="font-display font-bold text-sm sm:text-base truncate">
+                          {activeCarouselProduct.name}
+                        </p>
+                        <div className="flex items-baseline gap-2 text-xs tabular-nums mt-0.5">
+                          <span className="font-extrabold text-white">
+                            {formatCurrency(getEffectiveBasePrice(activeCarouselProduct))}
+                          </span>
+                          {activeCarouselProduct.promoPrice !== null &&
+                            activeCarouselProduct.promoPrice < activeCarouselProduct.basePrice && (
+                              <span className="line-through text-white/60">
+                                {formatCurrency(activeCarouselProduct.basePrice)}
+                              </span>
+                            )}
+                        </div>
+                      </div>
+
+                      <span
+                        style={{ backgroundColor: accentColor }}
+                        className="shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold text-white whitespace-nowrap"
+                      >
+                        {activeCarouselProduct.trackStock &&
+                        activeCarouselProduct.stockQuantity <= 0
+                          ? 'Indisponível'
+                          : 'Pedir'}
+                      </span>
+                    </button>
+                  </div>
+                </>
+              ) : sanitizeImageUrl(settings.heroBannerUrl, '') ? (
                 <>
                   <SafeImage
                     src={sanitizeImageUrl(settings.heroBannerUrl, '')}
