@@ -1,14 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
   Bike,
   Check,
   Compass,
   Database,
   Edit2,
   ExternalLink,
-  Images,
   Lock,
   LogOut,
   MapPin,
@@ -83,9 +80,7 @@ import type {
 import {
   compressImageToDataUrl,
   formatCurrency,
-  getEffectiveBasePrice,
   PAYMENT_LABELS,
-  sanitizeImageUrl,
   slugify,
 } from '../utils/format.ts';
 import { SafeImage } from './BrandLogo.tsx';
@@ -147,7 +142,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [customOperatingCity, setCustomOperatingCity] = useState('');
   const [extraCityInput, setExtraCityInput] = useState('');
   const [syncZonesToCity, setSyncZonesToCity] = useState(true);
-  const [carouselProductSearch, setCarouselProductSearch] = useState('');
 
   useEffect(() => {
     setSettingsDraft(catalog.settings);
@@ -157,7 +151,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Modal editors
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isNewProduct, setIsNewProduct] = useState(false);
-  const [editingProductInCarousel, setEditingProductInCarousel] = useState(false);
 
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
   const [isNewCategory, setIsNewCategory] = useState(false);
@@ -388,40 +381,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           ? `Cidade de atuação definida para ${chosenCity} (RS)!`
           : 'Cidade de atuação removida.',
       );
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const toggleProductInHeroCarousel = (productId: string) => {
-    const current = settingsDraft.heroCarouselProductIds || [];
-    const exists = current.includes(productId);
-    const next = exists
-      ? current.filter((id) => id !== productId)
-      : [...current, productId].slice(0, 20);
-    setSettingsDraft({ ...settingsDraft, heroCarouselProductIds: next });
-  };
-
-  const moveHeroCarouselProduct = (productId: string, direction: -1 | 1) => {
-    const current = [...(settingsDraft.heroCarouselProductIds || [])];
-    const index = current.indexOf(productId);
-    if (index === -1) return;
-    const targetIndex = index + direction;
-    if (targetIndex < 0 || targetIndex >= current.length) return;
-    [current[index], current[targetIndex]] = [current[targetIndex], current[index]];
-    setSettingsDraft({ ...settingsDraft, heroCarouselProductIds: current });
-  };
-
-  const handleSaveHeroCarouselNow = async () => {
-    setBusyAction(true);
-    try {
-      await saveStoreSettings({
-        ...settingsDraft,
-        state: 'RS',
-        heroCarouselProductIds: settingsDraft.heroCarouselProductIds || [],
-      });
-      await onRefreshCatalog();
-      notify('Carrossel da imagem principal atualizado!');
     } finally {
       setBusyAction(false);
     }
@@ -1283,7 +1242,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               type="button"
               onClick={() => {
                 setIsNewProduct(true);
-                setEditingProductInCarousel(false);
                 setEditingProduct({
                   id: `prod_${Date.now()}`,
                   categoryId: catalog.categories[0]?.id || 'cat_tradicional',
@@ -1331,16 +1289,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       className="w-20 h-20 rounded-xl object-cover shrink-0"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-[11px] font-medium text-[#7A6589] truncate">
-                          {catName} · {prod.active ? 'Ativo' : 'Indisponível'}
-                        </p>
-                        {(catalog.settings.heroCarouselProductIds || []).includes(prod.id) && (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#F4EBF9] text-[#4A0E78] shrink-0">
-                            No carrossel
-                          </span>
-                        )}
-                      </div>
+                      <p className="text-[11px] font-medium text-[#7A6589] truncate">
+                        {catName} · {prod.active ? 'Ativo' : 'Indisponível'}
+                      </p>
                       <h3 className="font-display text-sm font-bold text-[#2E0B46] truncate">
                         {prod.name}
                       </h3>
@@ -1427,9 +1378,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         type="button"
                         onClick={() => {
                           setIsNewProduct(false);
-                          setEditingProductInCarousel(
-                            (catalog.settings.heroCarouselProductIds || []).includes(prod.id),
-                          );
                           setEditingProduct(prod);
                         }}
                         className="inline-flex items-center gap-1 text-xs font-bold text-[#4A0E78] hover:underline"
@@ -1441,14 +1389,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         type="button"
                         onClick={async () => {
                           await deleteProduct(prod.id);
-                          if ((catalog.settings.heroCarouselProductIds || []).includes(prod.id)) {
-                            await saveStoreSettings({
-                              ...catalog.settings,
-                              heroCarouselProductIds: (
-                                catalog.settings.heroCarouselProductIds || []
-                              ).filter((id) => id !== prod.id),
-                            });
-                          }
                           await onRefreshCatalog();
                           notify('Produto excluído.');
                         }}
@@ -1984,205 +1924,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   >
                     Remover
                   </button>
-                )}
-              </div>
-            </div>
-
-            {/* Hero Carousel Product Selector */}
-            <div className="p-4 rounded-2xl bg-[#FAF6FC] border border-[#E4D5EC] space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <Images className="w-4 h-4 text-[#4A0E78]" />
-                    <h4 className="font-display text-sm font-bold text-[#2E0B46]">
-                      Carrossel da Imagem Principal (Produtos Selecionados)
-                    </h4>
-                  </div>
-                  <p className="text-xs text-[#5C4B68] mt-0.5">
-                    Escolha abaixo os produtos cadastrados que vão ficar girando automaticamente na imagem principal da loja. Se nenhum produto estiver selecionado, será exibida a foto estática acima.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="px-2.5 py-1 rounded-lg bg-white border border-[#E4D5EC] text-xs font-bold text-[#4A0E78] tabular-nums">
-                    {(settingsDraft.heroCarouselProductIds || []).length} selecionado(s)
-                  </span>
-                  <button
-                    type="button"
-                    disabled={busyAction}
-                    onClick={() => void handleSaveHeroCarouselNow()}
-                    className="px-3.5 h-9 rounded-xl bg-[#4A0E78] hover:bg-[#5B1491] text-white text-xs font-bold transition-colors disabled:opacity-50"
-                  >
-                    {busyAction ? 'Salvando...' : 'Salvar Carrossel'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Selected Slides Order */}
-              {(settingsDraft.heroCarouselProductIds || []).length > 0 ? (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-bold text-[#2E0B46]">
-                      Ordem de exibição no carrossel:
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSettingsDraft({ ...settingsDraft, heroCarouselProductIds: [] })
-                      }
-                      className="text-xs font-bold text-[#E11D48] hover:underline"
-                    >
-                      Limpar seleção
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {(settingsDraft.heroCarouselProductIds || []).map((pid, idx, arr) => {
-                      const prod = catalog.products.find((p) => p.id === pid);
-                      const hasPhoto = Boolean(prod && sanitizeImageUrl(prod.imageUrl, '') !== '');
-                      return (
-                        <div
-                          key={pid}
-                          className="flex items-center justify-between gap-2.5 p-2 rounded-xl bg-white border border-[#E4D5EC]"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="w-6 h-6 rounded-lg bg-[#4A0E78] text-white text-[11px] font-bold flex items-center justify-center shrink-0 tabular-nums">
-                              {idx + 1}
-                            </span>
-                            {prod ? (
-                              <SafeImage
-                                src={prod.imageUrl}
-                                alt={prod.name}
-                                className="w-10 h-10 rounded-lg object-cover shrink-0"
-                              />
-                            ) : (
-                              <div className="w-10 h-10 rounded-lg bg-[#FAF6FC] shrink-0" />
-                            )}
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-[#2E0B46] truncate">
-                                {prod ? prod.name : 'Produto removido'}
-                              </p>
-                              <p className="text-[11px] text-[#5C4B68]">
-                                {!prod
-                                  ? 'Será ignorado'
-                                  : !prod.active
-                                    ? 'Produto inativo (ative para exibir)'
-                                    : !hasPhoto
-                                      ? 'Sem foto cadastrada'
-                                      : formatCurrency(getEffectiveBasePrice(prod))}
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              disabled={idx === 0}
-                              onClick={() => moveHeroCarouselProduct(pid, -1)}
-                              aria-label="Mover para cima"
-                              className="w-7 h-7 rounded-lg border border-[#E4D5EC] flex items-center justify-center text-[#4A0E78] hover:bg-[#FAF6FC] disabled:opacity-35"
-                            >
-                              <ArrowUp className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={idx === arr.length - 1}
-                              onClick={() => moveHeroCarouselProduct(pid, 1)}
-                              aria-label="Mover para baixo"
-                              className="w-7 h-7 rounded-lg border border-[#E4D5EC] flex items-center justify-center text-[#4A0E78] hover:bg-[#FAF6FC] disabled:opacity-35"
-                            >
-                              <ArrowDown className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => toggleProductInHeroCarousel(pid)}
-                              aria-label="Remover do carrossel"
-                              className="w-7 h-7 rounded-lg border border-[#FECDD3] flex items-center justify-center text-[#E11D48] hover:bg-[#FFF1F2]"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : (
-                <div className="p-3 rounded-xl border border-dashed border-[#D8C2E6] bg-white/70 text-xs text-[#5C4B68]">
-                  Nenhum produto selecionado no momento. Clique nos produtos abaixo para montar o carrossel da imagem principal.
-                </div>
-              )}
-
-              {/* Search & Picker Grid of Registered Products */}
-              <div className="space-y-2.5 pt-1">
-                <div className="relative">
-                  <Search className="w-4 h-4 text-[#8D7A9B] absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="search"
-                    value={carouselProductSearch}
-                    onChange={(e) => setCarouselProductSearch(e.target.value)}
-                    placeholder="Filtrar produtos cadastrados para adicionar ao carrossel..."
-                    className="w-full h-9 pl-9 pr-3 rounded-xl border border-[#E4D5EC] bg-white text-xs text-[#2E0B46] focus:outline-none focus:border-[#4A0E78]"
-                  />
-                </div>
-
-                {catalog.products.length === 0 ? (
-                  <p className="text-xs text-[#5C4B68]">
-                    Nenhum produto cadastrado ainda. Cadastre produtos na aba Produtos.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-64 overflow-y-auto pr-1">
-                    {catalog.products
-                      .filter(
-                        (p) =>
-                          !carouselProductSearch.trim() ||
-                          p.name
-                            .toLowerCase()
-                            .includes(carouselProductSearch.trim().toLowerCase()),
-                      )
-                      .map((prod) => {
-                        const isSelected = (settingsDraft.heroCarouselProductIds || []).includes(
-                          prod.id,
-                        );
-                        const hasPhoto = sanitizeImageUrl(prod.imageUrl, '') !== '';
-                        return (
-                          <button
-                            key={prod.id}
-                            type="button"
-                            onClick={() => toggleProductInHeroCarousel(prod.id)}
-                            className={`p-2 rounded-xl border text-left transition-all flex items-center gap-2.5 ${
-                              isSelected
-                                ? 'bg-[#F4EBF9] border-[#4A0E78] shadow-sm'
-                                : 'bg-white border-[#EFE6F2] hover:border-[#C8B2D6]'
-                            }`}
-                          >
-                            <SafeImage
-                              src={prod.imageUrl}
-                              alt={prod.name}
-                              className="w-11 h-11 rounded-lg object-cover shrink-0"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <p className="text-xs font-bold text-[#2E0B46] truncate">
-                                {prod.name}
-                              </p>
-                              <p className="text-[11px] text-[#5C4B68] truncate tabular-nums">
-                                {formatCurrency(getEffectiveBasePrice(prod))}
-                                {!prod.active && ' · Inativo'}
-                                {!hasPhoto && ' · Sem foto'}
-                              </p>
-                            </div>
-                            <span
-                              className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
-                                isSelected
-                                  ? 'bg-[#4A0E78] border-[#4A0E78] text-white'
-                                  : 'bg-white border-[#D8C2E6] text-transparent'
-                              }`}
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                            </span>
-                          </button>
-                        );
-                      })}
-                  </div>
                 )}
               </div>
             </div>
@@ -2833,17 +2574,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             onSubmit={async (e) => {
               e.preventDefault();
               await saveProduct(editingProduct, isNewProduct);
-              const currentIds = catalog.settings.heroCarouselProductIds || [];
-              const wasInCarousel = currentIds.includes(editingProduct.id);
-              if (editingProductInCarousel !== wasInCarousel) {
-                const nextIds = editingProductInCarousel
-                  ? [...currentIds, editingProduct.id].slice(0, 20)
-                  : currentIds.filter((id) => id !== editingProduct.id);
-                await saveStoreSettings({
-                  ...catalog.settings,
-                  heroCarouselProductIds: nextIds,
-                });
-              }
               await onRefreshCatalog();
               setEditingProduct(null);
               notify('Produto salvo com sucesso!');
@@ -3181,15 +2911,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     }
                   />
                   Sugestão especial
-                </label>
-                <label className="flex items-center gap-2 text-xs font-semibold text-[#4A0E78]">
-                  <input
-                    type="checkbox"
-                    checked={editingProductInCarousel}
-                    onChange={(e) => setEditingProductInCarousel(e.target.checked)}
-                    className="accent-[#4A0E78]"
-                  />
-                  Exibir no carrossel principal
                 </label>
               </div>
             </div>

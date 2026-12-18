@@ -60,16 +60,6 @@ function mergeSettingsWithDefaults(raw: Partial<StoreSettings> | undefined): Sto
     city: typeof raw.city === 'string' ? raw.city : '',
     state: 'RS',
     allowedCitiesRS: Array.isArray(raw.allowedCitiesRS) ? raw.allowedCitiesRS : [],
-    heroCarouselProductIds: Array.isArray(raw.heroCarouselProductIds)
-      ? Array.from(
-          new Set(
-            raw.heroCarouselProductIds
-              .filter((id): id is string => typeof id === 'string')
-              .map((id) => id.trim().slice(0, 128))
-              .filter(Boolean),
-          ),
-        ).slice(0, 20)
-      : [],
     acceptedPaymentMethods:
       Array.isArray(raw.acceptedPaymentMethods) && raw.acceptedPaymentMethods.length > 0
         ? raw.acceptedPaymentMethods
@@ -162,14 +152,6 @@ function serializeStoreSettings(settings: StoreSettings) {
     storeTagline: settings.storeTagline.trim().slice(0, 160),
     logoUrl: settings.logoUrl.trim().slice(0, 150000),
     heroBannerUrl: settings.heroBannerUrl.trim().slice(0, 150000),
-    heroCarouselProductIds: Array.from(
-      new Set(
-        (settings.heroCarouselProductIds || [])
-          .filter((id): id is string => typeof id === 'string')
-          .map((id) => id.trim().slice(0, 128))
-          .filter(Boolean),
-      ),
-    ).slice(0, 20),
     heroTitle: settings.heroTitle.trim().slice(0, 160) || DEFAULT_STORE_SETTINGS.heroTitle,
     heroSubtitle: settings.heroSubtitle.trim().slice(0, 400),
     heroPrimaryCta: settings.heroPrimaryCta.trim().slice(0, 60) || 'Montar Meu Açaí',
@@ -579,9 +561,6 @@ export async function createOrder(
         courierPhone: (order.courierPhone || '').trim().slice(0, 30),
         courierEmail: (order.courierEmail || '').trim().toLowerCase().slice(0, 160),
         courierNotifiedAt: (order.courierNotifiedAt || '').trim().slice(0, 40),
-        courierLat: typeof order.courierLat === 'number' ? order.courierLat : null,
-        courierLng: typeof order.courierLng === 'number' ? order.courierLng : null,
-        courierLocationUpdatedAt: (order.courierLocationUpdatedAt || '').trim().slice(0, 40),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -605,10 +584,6 @@ function mapOrderRecord(id: string, raw: Partial<Omit<OrderRecord, 'id'>>): Orde
     courierPhone: typeof raw.courierPhone === 'string' ? raw.courierPhone : '',
     courierEmail: typeof raw.courierEmail === 'string' ? raw.courierEmail : '',
     courierNotifiedAt: typeof raw.courierNotifiedAt === 'string' ? raw.courierNotifiedAt : '',
-    courierLat: typeof raw.courierLat === 'number' ? raw.courierLat : null,
-    courierLng: typeof raw.courierLng === 'number' ? raw.courierLng : null,
-    courierLocationUpdatedAt:
-      typeof raw.courierLocationUpdatedAt === 'string' ? raw.courierLocationUpdatedAt : '',
   };
 }
 
@@ -659,32 +634,6 @@ export async function fetchOrdersForCustomer(uid: string): Promise<OrderRecord[]
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
-}
-
-export function subscribeOrdersForCustomer(
-  uid: string,
-  onData: (orders: OrderRecord[]) => void,
-  onErr?: (err: unknown) => void,
-): Unsubscribe {
-  const q = query(collection(db, 'orders'), where('customerUid', '==', uid), limit(30));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const items = snap.docs.map((d) =>
-        mapOrderRecord(d.id, d.data() as Partial<Omit<OrderRecord, 'id'>>),
-      );
-      items.sort((a, b) => {
-        const aTime = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
-        const bTime = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
-        return bTime - aTime;
-      });
-      onData(items);
-    },
-    (error) => {
-      if (onErr) onErr(error);
-      else handleFirestoreError(error, OperationType.LIST, 'orders');
-    },
-  );
 }
 
 export async function updateOrderStatus(
@@ -740,7 +689,6 @@ export async function updateOrderStatus(
         });
       }
 
-      const clearTracking = status === 'completed' || status === 'cancelled';
       const updatePayload: Record<string, unknown> = {
         status,
         cancelReason: cancelReason.trim().slice(0, 200),
@@ -749,17 +697,6 @@ export async function updateOrderStatus(
         courierPhone: (existingOrder.courierPhone ?? '').slice(0, 30),
         courierEmail: (existingOrder.courierEmail ?? '').trim().toLowerCase().slice(0, 160),
         courierNotifiedAt: (existingOrder.courierNotifiedAt ?? '').slice(0, 40),
-        courierLat:
-          !clearTracking && typeof existingOrder.courierLat === 'number'
-            ? existingOrder.courierLat
-            : null,
-        courierLng:
-          !clearTracking && typeof existingOrder.courierLng === 'number'
-            ? existingOrder.courierLng
-            : null,
-        courierLocationUpdatedAt: clearTracking
-          ? ''
-          : (existingOrder.courierLocationUpdatedAt ?? '').slice(0, 40),
         updatedAt: serverTimestamp(),
       };
 
@@ -1136,17 +1073,12 @@ export async function assignCourierToOrder(
       const orderSnap = await tx.get(orderRef);
       if (!orderSnap.exists()) return;
 
-      const existing = orderSnap.data() as Partial<OrderRecord>;
-
       tx.update(orderRef, {
         courierId: courier ? courier.id.slice(0, 128) : '',
         courierName: courier ? courier.name.trim().slice(0, 120) : '',
         courierPhone: courier ? courier.whatsappNumber.trim().slice(0, 30) : '',
         courierEmail: courier ? courier.email.trim().toLowerCase().slice(0, 160) : '',
         courierNotifiedAt: courier && markNotified ? new Date().toISOString().slice(0, 40) : '',
-        courierLat: typeof existing.courierLat === 'number' ? existing.courierLat : null,
-        courierLng: typeof existing.courierLng === 'number' ? existing.courierLng : null,
-        courierLocationUpdatedAt: (existing.courierLocationUpdatedAt ?? '').slice(0, 40),
         updatedAt: serverTimestamp(),
       });
     });
@@ -1170,9 +1102,6 @@ export async function markOrderCourierNotified(orderId: string): Promise<void> {
         courierPhone: (existing.courierPhone ?? '').slice(0, 30),
         courierEmail: (existing.courierEmail ?? '').trim().toLowerCase().slice(0, 160),
         courierNotifiedAt: new Date().toISOString().slice(0, 40),
-        courierLat: typeof existing.courierLat === 'number' ? existing.courierLat : null,
-        courierLng: typeof existing.courierLng === 'number' ? existing.courierLng : null,
-        courierLocationUpdatedAt: (existing.courierLocationUpdatedAt ?? '').slice(0, 40),
         updatedAt: serverTimestamp(),
       });
     });
@@ -1273,47 +1202,11 @@ export function subscribeOrdersForCourier(
 export async function advanceOrderStatusByCourier(
   orderId: string,
   nextStatus: 'delivering' | 'completed',
-  initialCoords?: { lat: number; lng: number } | null,
 ): Promise<void> {
   const path = `orders/${orderId}`;
-  try {
-    const payload: Record<string, unknown> = {
-      status: nextStatus,
-      updatedAt: serverTimestamp(),
-    };
-    if (nextStatus === 'completed') {
-      payload.courierLat = null;
-      payload.courierLng = null;
-      payload.courierLocationUpdatedAt = '';
-    } else if (initialCoords) {
-      payload.courierLat = Number(initialCoords.lat.toFixed(6));
-      payload.courierLng = Number(initialCoords.lng.toFixed(6));
-      payload.courierLocationUpdatedAt = new Date().toISOString().slice(0, 40);
-    } else {
-      payload.courierLat = null;
-      payload.courierLng = null;
-      payload.courierLocationUpdatedAt = '';
-    }
-    await updateDoc(doc(db, 'orders', orderId), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export async function updateCourierOrderLocation(
-  orderId: string,
-  lat: number,
-  lng: number,
-): Promise<void> {
-  const path = `orders/${orderId}`;
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-    return;
-  }
   try {
     await updateDoc(doc(db, 'orders', orderId), {
-      courierLat: Number(lat.toFixed(6)),
-      courierLng: Number(lng.toFixed(6)),
-      courierLocationUpdatedAt: new Date().toISOString().slice(0, 40),
+      status: nextStatus,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

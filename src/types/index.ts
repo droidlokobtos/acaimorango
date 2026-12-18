@@ -11,7 +11,6 @@ export interface StoreSettings {
   storeTagline: string;
   logoUrl: string;
   heroBannerUrl: string;
-  heroCarouselProductIds: string[];
   heroTitle: string;
   heroSubtitle: string;
   heroPrimaryCta: string;
@@ -169,9 +168,6 @@ export interface OrderRecord {
   courierPhone?: string;
   courierEmail?: string;
   courierNotifiedAt?: string;
-  courierLat?: number | null;
-  courierLng?: number | null;
-  courierLocationUpdatedAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

@@ -29,7 +29,6 @@ import {
   subscribeOrdersForAdmin,
   subscribeOrdersForCourier,
   updateCourierAvailability,
-  updateCourierOrderLocation,
 } from '../services/firestoreService.ts';
 import type {
   AdminRole,
@@ -39,13 +38,11 @@ import type {
 } from '../types/index.ts';
 import {
   buildCourierWhatsAppHref,
-  buildGoogleMapsDirectionsUrl,
-  calculateDistanceMeters,
+  buildGoogleMapsAddressUrl,
   formatCurrency,
   normalizePhoneForWhatsApp,
   PAYMENT_LABELS,
 } from '../utils/format.ts';
-import { LiveDeliveryMap } from './LiveDeliveryMap.tsx';
 
 interface CourierViewProps {
   user: User | null;
@@ -120,14 +117,6 @@ export const CourierView: React.FC<CourierViewProps> = ({
       : 'unsupported',
   );
 
-  // Live GPS tracking state
-  const [deviceCoords, setDeviceCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [gpsStatus, setGpsStatus] = useState<'idle' | 'watching' | 'denied' | 'unsupported'>(() =>
-    typeof navigator !== 'undefined' && 'geolocation' in navigator ? 'idle' : 'unsupported',
-  );
-  const [gpsError, setGpsError] = useState('');
-  const [adminShareOwnGps, setAdminShareOwnGps] = useState(false);
-
   // Login form state
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
@@ -137,7 +126,6 @@ export const CourierView: React.FC<CourierViewProps> = ({
 
   const prevOrderIdsRef = useRef<Set<string>>(new Set());
   const firstOrdersLoadRef = useRef(true);
-  const lastGpsSentRef = useRef<Record<string, { lat: number; lng: number; time: number }>>({});
 
   useEffect(() => {
     const email = user?.email?.trim().toLowerCase();
@@ -230,105 +218,6 @@ export const CourierView: React.FC<CourierViewProps> = ({
     [orders],
   );
 
-  const normalizedUserEmail = user?.email?.trim().toLowerCase() || '';
-
-  const ordersToBroadcastGps = useMemo(
-    () =>
-      activeDeliveries.filter(
-        (o) =>
-          o.status === 'delivering' &&
-          ((Boolean(normalizedUserEmail) && o.courierEmail === normalizedUserEmail) ||
-            (isAdmin && adminShareOwnGps)),
-      ),
-    [activeDeliveries, normalizedUserEmail, isAdmin, adminShareOwnGps],
-  );
-
-  const broadcastOrderIdsKey = ordersToBroadcastGps.map((o) => o.id).join(',');
-
-  // Real-time GPS broadcasting while courier is actively delivering
-  useEffect(() => {
-    if (!broadcastOrderIdsKey) {
-      setGpsStatus((prev) => (prev === 'unsupported' ? 'unsupported' : 'idle'));
-      return;
-    }
-    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-      setGpsStatus('unsupported');
-      return;
-    }
-
-    setGpsError('');
-    setGpsStatus('watching');
-
-    const targetIds = broadcastOrderIdsKey.split(',').filter(Boolean);
-
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        const nextCoords = {
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-        };
-        setDeviceCoords(nextCoords);
-        setGpsStatus('watching');
-        setGpsError('');
-
-        const now = Date.now();
-        for (const orderId of targetIds) {
-          const prev = lastGpsSentRef.current[orderId];
-          const elapsed = prev ? now - prev.time : Infinity;
-          const movedMeters = prev ? calculateDistanceMeters(prev, nextCoords) : Infinity;
-
-          if (!prev || elapsed >= 5000 || movedMeters >= 20) {
-            lastGpsSentRef.current[orderId] = { ...nextCoords, time: now };
-            void updateCourierOrderLocation(orderId, nextCoords.lat, nextCoords.lng).catch(() => {
-              // Keep silent and let next watch tick retry naturally
-            });
-          }
-        }
-      },
-      (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
-          setGpsStatus('denied');
-          setGpsError(
-            'Permissão de localização bloqueada. Ative o GPS no navegador para o cliente acompanhar sua chegada no mapa.',
-          );
-        } else {
-          setGpsError('Não foi possível obter sua localização GPS no momento.');
-        }
-      },
-      {
-        enableHighAccuracy: true,
-        maximumAge: 4000,
-        timeout: 12000,
-      },
-    );
-
-    return () => {
-      navigator.geolocation.clearWatch(watchId);
-    };
-  }, [broadcastOrderIdsKey]);
-
-  const captureCurrentCoordsOnce = (): Promise<{ lat: number; lng: number } | null> => {
-    return new Promise((resolve) => {
-      if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-        resolve(deviceCoords);
-        return;
-      }
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const coords = {
-            lat: Number(pos.coords.latitude.toFixed(6)),
-            lng: Number(pos.coords.longitude.toFixed(6)),
-          };
-          setDeviceCoords(coords);
-          setGpsError('');
-          resolve(coords);
-        },
-        () => resolve(deviceCoords),
-        { enableHighAccuracy: true, timeout: 3500, maximumAge: 5000 },
-      );
-    });
-  };
-
   const handleRequestNotifications = async () => {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
     try {
@@ -364,17 +253,10 @@ export const CourierView: React.FC<CourierViewProps> = ({
   ) => {
     setBusyOrderId(order.id);
     try {
-      const initialCoords =
-        nextStatus === 'delivering' ? await captureCurrentCoordsOnce() : null;
-      await advanceOrderStatusByCourier(order.id, nextStatus, initialCoords);
-      if (nextStatus === 'delivering' && initialCoords) {
-        lastGpsSentRef.current[order.id] = { ...initialCoords, time: Date.now() };
-      } else if (nextStatus === 'completed') {
-        delete lastGpsSentRef.current[order.id];
-      }
+      await advanceOrderStatusByCourier(order.id, nextStatus);
       setFeedback(
         nextStatus === 'delivering'
-          ? `Pedido #${order.orderCode} saiu para entrega! Rastreamento ao vivo iniciado.`
+          ? `Pedido #${order.orderCode} marcado como Saiu para Entrega!`
           : `Entrega #${order.orderCode} concluída com sucesso!`,
       );
       window.setTimeout(() => setFeedback(''), 3500);
@@ -708,58 +590,6 @@ export const CourierView: React.FC<CourierViewProps> = ({
         </div>
       )}
 
-      {/* GPS Live Broadcast Banner */}
-      {ordersToBroadcastGps.length > 0 && (
-        <div
-          className={`p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
-            gpsStatus === 'denied' || gpsStatus === 'unsupported'
-              ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#BE123C]'
-              : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
-          }`}
-        >
-          <div className="flex items-center gap-2 font-semibold">
-            <span
-              className={`w-2.5 h-2.5 rounded-full ${
-                gpsStatus === 'watching' ? 'bg-[#10B981] animate-pulse' : 'bg-[#E11D48]'
-              }`}
-            />
-            <span>
-              {gpsError
-                ? gpsError
-                : gpsStatus === 'unsupported'
-                  ? 'Este navegador não suporta geolocalização GPS.'
-                  : `Compartilhando localização ao vivo com o cliente (${ordersToBroadcastGps.length} entrega(s) em rota).`}
-            </span>
-          </div>
-          {gpsStatus === 'denied' && (
-            <button
-              type="button"
-              onClick={() => void captureCurrentCoordsOnce()}
-              className="px-3 py-1 rounded-lg bg-white border border-[#FECDD3] text-[#BE123C] font-bold"
-            >
-              Tentar ativar GPS
-            </button>
-          )}
-        </div>
-      )}
-
-      {isAdmin && activeDeliveries.some((o) => o.status === 'delivering' && o.courierEmail !== normalizedUserEmail) && (
-        <div className="p-3 rounded-2xl bg-[#FAF6FC] border border-[#E4D5EC] flex flex-wrap items-center justify-between gap-2 text-xs text-[#4A0E78]">
-          <span>Supervisão ativa: acompanhando a posição dos entregadores no mapa em tempo real.</span>
-          <button
-            type="button"
-            onClick={() => setAdminShareOwnGps((v) => !v)}
-            className={`px-3 py-1 rounded-lg font-bold border ${
-              adminShareOwnGps
-                ? 'bg-[#4A0E78] text-white border-[#4A0E78]'
-                : 'bg-white text-[#4A0E78] border-[#E4D5EC]'
-            }`}
-          >
-            {adminShareOwnGps ? 'Parar meu GPS de teste' : 'Transmitir meu GPS (teste)'}
-          </button>
-        </div>
-      )}
-
       {/* Active Deliveries */}
       <div className="space-y-4">
         <div className="flex items-center justify-between">
@@ -776,21 +606,13 @@ export const CourierView: React.FC<CourierViewProps> = ({
               Nenhuma entrega pendente no momento
             </h3>
             <p className="text-xs text-[#5C4B68] max-w-md mx-auto">
-              Assim que um novo pedido for atribuído a você, ele aparecerá aqui com endereço completo, rota automática no mapa e valor a cobrar.
+              Assim que um novo pedido for atribuído a você, ele aparecerá aqui com endereço completo, rota no mapa e valor a cobrar.
             </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {activeDeliveries.map((order) => {
-              const mapsUrl = buildGoogleMapsDirectionsUrl(
-                order,
-                deviceCoords ||
-                  (typeof order.courierLat === 'number' && typeof order.courierLng === 'number'
-                    ? { lat: order.courierLat, lng: order.courierLng }
-                    : settings.address
-                      ? `${settings.address}, ${settings.city || 'Porto Alegre'} - RS`
-                      : null),
-              );
+              const mapsUrl = buildGoogleMapsAddressUrl(order);
               const customerWa = normalizePhoneForWhatsApp(order.customerPhone);
               const courierWaHref =
                 order.courierPhone
@@ -898,13 +720,6 @@ export const CourierView: React.FC<CourierViewProps> = ({
                         )}
                       </div>
 
-                      <LiveDeliveryMap
-                        mode="courier"
-                        order={order}
-                        settings={settings}
-                        deviceCoords={deviceCoords}
-                      />
-
                       <a
                         href={mapsUrl}
                         target="_blank"
@@ -912,7 +727,7 @@ export const CourierView: React.FC<CourierViewProps> = ({
                         className="w-full h-9 rounded-xl bg-white border border-[#E4D5EC] hover:bg-[#F4EBF9] text-xs font-bold text-[#4A0E78] flex items-center justify-center gap-1.5 transition-colors"
                       >
                         <Navigation className="w-3.5 h-3.5 text-[#E11D48]" />
-                        <span>Abrir Navegação no Google Maps</span>
+                        <span>Abrir Rota no Google Maps</span>
                         <ExternalLink className="w-3 h-3" />
                       </a>
                     </div>
